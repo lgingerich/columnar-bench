@@ -1,0 +1,8 @@
+/target
+runners/*/target
+data/
+results/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/

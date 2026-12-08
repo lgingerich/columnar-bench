@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Unified DataFusion columnar format benchmark harness (TPC-H & ClickBench).
+
+Compares:
+  - parquet-snappy     (Parquet + Snappy, dictionary enabled)
+  - parquet-zstd       (Parquet + Zstd, dictionary enabled)
+  - parquet-frse       (Parquet + UNCOMPRESSED, Encoding::FRSE on all string/binary cols)
+  - parquet-frse-zstd  (Parquet + Zstd, Encoding::FRSE on all string/binary cols)
+  - vortex             (Vortex v0.96)
+  - lance              (Lance v15.0)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+RESULTS_DIR = ROOT / "results"
+QUERIES_DIR = ROOT / "queries"
+
+ALL_FORMATS = [
+    "parquet-snappy",
+    "parquet-zstd",
+    "parquet-frse",
+    "parquet-frse-zstd",
+    "vortex",
+    "lance",
+]
+
+PV_RUNNER_DIR = ROOT / "runners" / "df-parquet-vortex"
+LANCE_RUNNER_DIR = ROOT / "runners" / "df-lance"
+
+CLICKBENCH_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
+
+
+def runner_bin(fmt: str, profile: str = "release") -> Path:
+    if fmt == "lance":
+        return LANCE_RUNNER_DIR / "target" / profile / "df-lance"
+    return PV_RUNNER_DIR / "target" / profile / "df-parquet-vortex"
+
+
+def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
+    print(f"+ {' '.join(cmd)}", file=sys.stderr)
+    subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def parse_formats(raw: str) -> list[str]:
+    fmts = [f.strip() for f in raw.split(",") if f.strip()]
+    for f in fmts:
+        if f not in ALL_FORMATS:
+            raise SystemExit(f"Unknown format '{f}'. Valid: {', '.join(ALL_FORMATS)}")
+    return fmts
+
+
+def cmd_build(args: argparse.Namespace) -> None:
+    fmts = parse_formats(args.formats)
+    profile_flag = ["--release"] if args.profile == "release" else []
+    if any(f != "lance" for f in fmts):
+        run_cmd(["cargo", "build", *profile_flag], cwd=PV_RUNNER_DIR)
+    if "lance" in fmts:
+        run_cmd(["cargo", "build", *profile_flag], cwd=LANCE_RUNNER_DIR)
+
+
+def dataset_tag(suite: str, sf: str) -> str:
+    return f"tpch-sf{sf}" if suite == "tpch" else "clickbench"
+
+
+def cmd_prepare(args: argparse.Namespace) -> None:
+    fmts = parse_formats(args.formats)
+    tag = dataset_tag(args.suite, args.sf)
+    base = DATA_DIR / tag
+    raw_dir = base / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.suite == "tpch":
+        expected_raw = raw_dir / "lineitem.parquet"
+        if not expected_raw.exists() or args.force:
+            tpchgen = shutil.which("tpchgen-cli")
+            if not tpchgen:
+                raise SystemExit(
+                    "tpchgen-cli not found in PATH. Install via: cargo install tpchgen-cli"
+                )
+            run_cmd(
+                [
+                    tpchgen,
+                    "--scale-factor",
+                    str(args.sf),
+                    "--format",
+                    "parquet",
+                    "--output-dir",
+                    str(raw_dir),
+                ]
+            )
+        src_path = raw_dir
+        binary_as_string = False
+    else:
+        if args.source:
+            src_path = Path(args.source).resolve()
+        else:
+            hits = raw_dir / "hits.parquet"
+            if not hits.exists() or args.force:
+                print(f"Downloading ClickBench hits.parquet (~14 GB) to {hits}...", file=sys.stderr)
+                urllib.request.urlretrieve(CLICKBENCH_URL, hits)
+            src_path = hits
+        binary_as_string = True
+
+    for fmt in fmts:
+        out_dir = base / fmt
+        if out_dir.exists() and not args.force:
+            print(f"[skip] {out_dir} already exists (use --force to reconvert)", file=sys.stderr)
+            continue
+        bin_path = runner_bin(fmt, args.profile)
+        if not bin_path.exists():
+            raise SystemExit(f"Runner binary not found: {bin_path}. Run `python3 bench.py build` first.")
+
+        report_file = base / f"convert-{fmt}.json"
+        if fmt == "lance":
+            cmd = [
+                str(bin_path),
+                "convert",
+                "--input",
+                str(src_path),
+                "--output",
+                str(out_dir),
+                "--report",
+                str(report_file),
+            ]
+        else:
+            cmd = [
+                str(bin_path),
+                "convert",
+                "--input",
+                str(src_path),
+                "--output",
+                str(out_dir),
+                "--format",
+                fmt,
+                "--report",
+                str(report_file),
+            ]
+        if binary_as_string:
+            cmd.append("--binary-as-string")
+        run_cmd(cmd)
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    fmts = parse_formats(args.formats)
+    tag = dataset_tag(args.suite, args.sf)
+    base = DATA_DIR / tag
+    out_dir = Path(args.results_dir) if args.results_dir else (RESULTS_DIR / tag)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    queries_dir = QUERIES_DIR / args.suite
+
+    for fmt in fmts:
+        data_dir = base / fmt
+        if not data_dir.exists():
+            raise SystemExit(
+                f"Prepared data missing for {fmt}: {data_dir}. Run `python3 bench.py prepare {args.suite}` first."
+            )
+        bin_path = runner_bin(fmt, args.profile)
+        if not bin_path.exists():
+            raise SystemExit(f"Runner binary not found: {bin_path}. Run `python3 bench.py build` first.")
+
+        out_json = out_dir / f"{fmt}.json"
+        if fmt == "lance":
+            cmd = [
+                str(bin_path),
+                "bench",
+                "--suite",
+                args.suite,
+                "--data-dir",
+                str(data_dir),
+                "--queries-dir",
+                str(queries_dir),
+                "--warmup",
+                str(args.warmup),
+                "--iterations",
+                str(args.iterations),
+                "--output",
+                str(out_json),
+            ]
+        else:
+            cmd = [
+                str(bin_path),
+                "bench",
+                "--suite",
+                args.suite,
+                "--format",
+                fmt,
+                "--data-dir",
+                str(data_dir),
+                "--queries-dir",
+                str(queries_dir),
+                "--warmup",
+                str(args.warmup),
+                "--iterations",
+                str(args.iterations),
+                "--output",
+                str(out_json),
+            ]
+        if args.queries:
+            cmd.extend(["--queries", args.queries])
+        if args.partitions:
+            cmd.extend(["--partitions", str(args.partitions)])
+        run_cmd(cmd)
+
+    print_report(out_dir, fmts)
+
+
+def fmt_bytes(n: int) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.2f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024.0
+    return f"{n:.2f} GiB"
+
+
+def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
+    reports: dict[str, dict] = {}
+    order = formats or ALL_FORMATS
+    for fmt in order:
+        p = results_dir / f"{fmt}.json"
+        if p.exists():
+            reports[fmt] = json.loads(p.read_text())
+    if not reports:
+        raise SystemExit(f"No JSON reports found in {results_dir}")
+
+    fmts = list(reports.keys())
+    baseline = "parquet-zstd" if "parquet-zstd" in reports else fmts[0]
+    base_bytes = reports[baseline]["data_bytes"]
+
+    print(f"\n=== Storage Size ({results_dir.name}) ===")
+    print(f"{'Format':<20} {'Size':>12} {'vs ' + baseline:>14}")
+    print("-" * 48)
+    for fmt in fmts:
+        sz = reports[fmt]["data_bytes"]
+        ratio = (sz / base_bytes) if base_bytes else 0.0
+        print(f"{fmt:<20} {fmt_bytes(sz):>12} {ratio:>13.2f}x")
+
+    all_q = sorted({q["query"] for r in reports.values() for q in r["queries"]})
+    by_fmt_q = {
+        fmt: {q["query"]: q for q in reports[fmt]["queries"]} for fmt in fmts
+    }
+
+    print(f"\n=== Query Median Latency (ms) ===")
+    header = f"{'Query':<8}" + "".join(f"{fmt:>18}" for fmt in fmts)
+    print(header)
+    print("-" * len(header))
+
+    mismatches: list[str] = []
+    totals = {fmt: 0.0 for fmt in fmts}
+    speedup_logs = {fmt: [] for fmt in fmts}
+
+    for qnum in all_q:
+        row = f"Q{qnum:<7}"
+        base_entry = by_fmt_q[baseline].get(qnum)
+        base_rows = base_entry.get("row_count") if base_entry else None
+        base_med = base_entry.get("median_ms") if base_entry else None
+
+        for fmt in fmts:
+            entry = by_fmt_q[fmt].get(qnum)
+            if not entry:
+                row += f"{'-':>18}"
+                continue
+            if entry.get("error"):
+                row += f"{'ERR':>18}"
+                continue
+            med = entry["median_ms"]
+            totals[fmt] += med
+            if base_med and med > 0:
+                speedup_logs[fmt].append(math.log(base_med / med))
+            if base_rows is not None and entry.get("row_count") != base_rows:
+                mismatches.append(
+                    f"Q{qnum}: {fmt} returned {entry.get('row_count')} rows vs {baseline} {base_rows}"
+                )
+            row += f"{med:>17.2f}" + " "
+        print(row)
+
+    print("-" * len(header))
+    tot_row = f"{'TOTAL':<8}" + "".join(f"{totals[f]:>17.2f} " for f in fmts)
+    print(tot_row)
+
+    geo_row = f"{'GEOMEAN':<8}"
+    for fmt in fmts:
+        logs = speedup_logs[fmt]
+        if logs:
+            geo = math.exp(sum(logs) / len(logs))
+            geo_row += f"{geo:>16.2f}x "
+        else:
+            geo_row += f"{'-':>18}"
+    print(geo_row + f"  (speedup vs {baseline})")
+
+    if mismatches:
+        print("\nWARNING: Row count mismatches detected:")
+        for m in mismatches:
+            print(f"  - {m}")
+    else:
+        print("\nAll query row counts matched across formats.")
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    fmts = parse_formats(args.formats) if args.formats else None
+    print_report(Path(args.results_dir), fmts)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Columnar format benchmark harness (DataFusion)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_build = sub.add_parser("build", help="Compile Rust benchmark runners")
+    p_build.add_argument("--formats", default=",".join(ALL_FORMATS))
+    p_build.add_argument("--profile", choices=["release", "debug"], default="release")
+    p_build.set_defaults(func=cmd_build)
+
+    p_prep = sub.add_parser("prepare", help="Generate/download dataset and convert to formats")
+    p_prep.add_argument("suite", choices=["tpch", "clickbench"])
+    p_prep.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
+    p_prep.add_argument("--source", help="Existing ClickBench hits.parquet path (skips download)")
+    p_prep.add_argument("--formats", default=",".join(ALL_FORMATS))
+    p_prep.add_argument("--profile", choices=["release", "debug"], default="release")
+    p_prep.add_argument("--force", action="store_true")
+    p_prep.set_defaults(func=cmd_prepare)
+
+    p_run = sub.add_parser("run", help="Run benchmark queries across formats")
+    p_run.add_argument("suite", choices=["tpch", "clickbench"])
+    p_run.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
+    p_run.add_argument("--formats", default=",".join(ALL_FORMATS))
+    p_run.add_argument("--queries", help="Comma-separated query IDs (e.g. 1,6,14)")
+    p_run.add_argument("--warmup", type=int, default=1)
+    p_run.add_argument("--iterations", type=int, default=3)
+    p_run.add_argument("--partitions", type=int)
+    p_run.add_argument("--profile", choices=["release", "debug"], default="release")
+    p_run.add_argument("--results-dir")
+    p_run.set_defaults(func=cmd_run)
+
+    p_rep = sub.add_parser("report", help="Print comparison table from saved JSON results")
+    p_rep.add_argument("results_dir")
+    p_rep.add_argument("--formats")
+    p_rep.set_defaults(func=cmd_report)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,20 @@
+[package]
+name = "df-lance"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "59.2", features = ["prettyprint", "chrono-tz"] }
+clap = { version = "4", features = ["derive"] }
+datafusion = "55.0"
+futures = "0.3"
+lance = { version = "15.0", default-features = false }
+parquet = { version = "59.2", features = ["arrow", "async", "zstd", "snap"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
