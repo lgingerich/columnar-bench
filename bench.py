@@ -6,6 +6,7 @@ Compares:
   - parquet-zstd       (Parquet + Zstd, dictionary enabled)
   - parquet-frse       (Parquet + UNCOMPRESSED, Encoding::FRSE on all string/binary cols)
   - parquet-frse-zstd  (Parquet + Zstd, Encoding::FRSE on all string/binary cols)
+  - parquet-frse-hybrid (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FRSE on string/binary cols)
   - vortex             (Vortex v0.96)
   - lance              (Lance v15.0)
 """
@@ -31,6 +32,7 @@ ALL_FORMATS = [
     "parquet-zstd",
     "parquet-frse",
     "parquet-frse-zstd",
+    "parquet-frse-hybrid",
     "vortex",
     "lance",
 ]

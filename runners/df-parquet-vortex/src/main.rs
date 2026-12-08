@@ -83,6 +83,7 @@ enum Format {
     ParquetZstd,
     ParquetFrse,
     ParquetFrseZstd,
+    ParquetFrseHybrid,
     Vortex,
 }
 
@@ -93,6 +94,7 @@ impl Format {
             Format::ParquetZstd => "parquet-zstd",
             Format::ParquetFrse => "parquet-frse",
             Format::ParquetFrseZstd => "parquet-frse-zstd",
+            Format::ParquetFrseHybrid => "parquet-frse-hybrid",
             Format::Vortex => "vortex",
         }
     }
@@ -277,6 +279,18 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
                     builder = builder
                         .set_column_dictionary_enabled(col.clone(), false)
                         .set_column_encoding(col, Encoding::FRSE);
+                }
+            }
+        }
+        Format::ParquetFrseHybrid => {
+            builder = builder.set_compression(Compression::ZSTD(ZstdLevel::default()));
+            for field in schema.fields() {
+                if is_string_or_binary(field.data_type()) {
+                    let col = ColumnPath::from(field.name().as_str());
+                    builder = builder
+                        .set_column_dictionary_enabled(col.clone(), false)
+                        .set_column_encoding(col.clone(), Encoding::FRSE)
+                        .set_column_compression(col, Compression::UNCOMPRESSED);
                 }
             }
         }
