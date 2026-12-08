@@ -30,7 +30,7 @@ use vortex_btrblocks::{
     ArrayAndStats, BtrBlocksCompressorBuilder, CompressorContext, Encoded, Scheme, SchemeExt,
 };
 use vortex_compressor::scheme::{CompressionEstimate, EstimateVerdict};
-use vortex_datafusion::VortexFormatFactory;
+use vortex_datafusion::{VortexFormatFactory, VortexTableOptions};
 
 #[derive(Parser)]
 #[command(name = "df-vortex-frse")]
@@ -77,6 +77,9 @@ enum Commands {
         /// Kept for CLI compatibility with df-parquet-vortex
         #[arg(long, default_value_t = true)]
         pushdown: bool,
+        /// Enable Vortex projection pushdown (default false)
+        #[arg(long, default_value_t = false)]
+        projection_pushdown: bool,
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -234,6 +237,7 @@ async fn main() -> Result<()> {
             iterations,
             partitions,
             pushdown: _,
+            projection_pushdown,
             output,
         } => {
             run_bench(
@@ -245,6 +249,7 @@ async fn main() -> Result<()> {
                 warmup,
                 iterations,
                 partitions,
+                projection_pushdown,
                 output.as_deref(),
             )
             .await
@@ -577,6 +582,7 @@ async fn run_bench(
     warmup: usize,
     iterations: usize,
     partitions: Option<usize>,
+    projection_pushdown: bool,
     output_path: Option<&Path>,
 ) -> Result<()> {
     let mut config = SessionConfig::new();
@@ -584,7 +590,13 @@ async fn run_bench(
         config = config.with_target_partitions(p);
     }
 
-    let factory = Arc::new(VortexFormatFactory::new());
+    let factory = if projection_pushdown {
+        let mut opts = VortexTableOptions::default();
+        opts.projection_pushdown = true;
+        Arc::new(VortexFormatFactory::new().with_options(opts))
+    } else {
+        Arc::new(VortexFormatFactory::new())
+    };
     let mut state_builder = SessionStateBuilder::new()
         .with_config(config)
         .with_default_features()
