@@ -227,11 +227,12 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def fmt_bytes(n: int) -> str:
+    val = float(n)
     for unit in ("B", "KiB", "MiB", "GiB"):
-        if n < 1024 or unit == "GiB":
-            return f"{n:.2f} {unit}" if unit != "B" else f"{n} B"
-        n /= 1024.0
-    return f"{n:.2f} GiB"
+        if val < 1024 or unit == "GiB":
+            return f"{val:.2f} {unit}" if unit != "B" else f"{n} B"
+        val /= 1024.0
+    return f"{val:.2f} GiB"
 
 
 def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
