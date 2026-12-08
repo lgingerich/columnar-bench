@@ -8,6 +8,7 @@ Compares:
   - parquet-frse-zstd  (Parquet + Zstd, Encoding::FRSE on all string/binary cols)
   - parquet-frse-hybrid (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FRSE on string/binary cols)
   - vortex             (Vortex v0.96)
+  - vortex-frse        (Local Vortex fork with FRSE enabled in BtrBlocks)
   - lance              (Lance v15.0)
 """
 
@@ -34,10 +35,12 @@ ALL_FORMATS = [
     "parquet-frse-zstd",
     "parquet-frse-hybrid",
     "vortex",
+    "vortex-frse",
     "lance",
 ]
 
 PV_RUNNER_DIR = ROOT / "runners" / "df-parquet-vortex"
+VORTEX_FRSE_RUNNER_DIR = ROOT / "runners" / "df-vortex-frse"
 LANCE_RUNNER_DIR = ROOT / "runners" / "df-lance"
 
 CLICKBENCH_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
@@ -46,6 +49,8 @@ CLICKBENCH_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
 def runner_bin(fmt: str, profile: str = "release") -> Path:
     if fmt == "lance":
         return LANCE_RUNNER_DIR / "target" / profile / "df-lance"
+    if fmt == "vortex-frse":
+        return VORTEX_FRSE_RUNNER_DIR / "target" / profile / "df-vortex-frse"
     return PV_RUNNER_DIR / "target" / profile / "df-parquet-vortex"
 
 
@@ -65,8 +70,10 @@ def parse_formats(raw: str) -> list[str]:
 def cmd_build(args: argparse.Namespace) -> None:
     fmts = parse_formats(args.formats)
     profile_flag = ["--release"] if args.profile == "release" else []
-    if any(f != "lance" for f in fmts):
+    if any(f not in ("lance", "vortex-frse") for f in fmts):
         run_cmd(["cargo", "build", *profile_flag], cwd=PV_RUNNER_DIR)
+    if "vortex-frse" in fmts:
+        run_cmd(["cargo", "build", *profile_flag], cwd=VORTEX_FRSE_RUNNER_DIR)
     if "lance" in fmts:
         run_cmd(["cargo", "build", *profile_flag], cwd=LANCE_RUNNER_DIR)
 

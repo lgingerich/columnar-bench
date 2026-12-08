@@ -1,0 +1,22 @@
+[package]
+name = "df-vortex-frse"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "60.1.0", features = ["prettyprint", "chrono-tz"] }
+clap = { version = "4", features = ["derive"] }
+datafusion = "56.0"
+futures = "0.3"
+parquet = { version = "60.1.0", features = ["arrow", "async", "zstd", "snap"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+vortex = { path = "/Users/lgingerich/Documents/Code/vortex/vortex", features = ["tokio", "files", "object_store"] }
+vortex-arrow = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-arrow" }
+vortex-datafusion = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-datafusion" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

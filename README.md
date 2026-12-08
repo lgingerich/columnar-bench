@@ -10,9 +10,10 @@ DataFusion-based **TPC-H** and **ClickBench** benchmark suite comparing columnar
 | `parquet-frse-zstd` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + Zstd | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
 | `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary disabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
 | `vortex` | Vortex v0.96 (`vortex-datafusion`) | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
+| `vortex-frse` | Local Vortex fork (`vortex-frse` enabled in BtrBlocks + `CORE_2026_08_4`) | `df-vortex-frse` (DataFusion 56 + Arrow 60.1) |
 | `lance` | Lance v15.0 | `df-lance` (DataFusion 55 + Arrow 59.3) |
 
-> **Why two runners?** `vortex-datafusion 0.96` targets DataFusion 56 / Arrow 60 (matching our patched `arrow-rs` `frse-encoding` branch), whereas `lance 15.0` targets DataFusion 55 / Arrow 59. Splitting them into two thin runners with identical CLI and JSON schemas keeps every format on its latest release without version conflicts.
+> **Why three runners?** `df-parquet-vortex` keeps plain `vortex` on published `vortex-datafusion 0.96` alongside our patched `arrow-rs` `frse-encoding` Parquet formats (DataFusion 56 / Arrow 60.2), `df-vortex-frse` builds against the local Vortex fork with `vortex-frse` enabled (DataFusion 56 / Arrow 60.1), and `df-lance` targets `lance 15.0` (DataFusion 55 / Arrow 59). Splitting them into thin runners with identical CLI and JSON schemas avoids version conflicts.
 
 ## Quick Start
 
@@ -25,7 +26,7 @@ python3 bench.py build
 ### 2. TPC-H (requires `tpchgen-cli`)
 
 ```bash
-# Generate SF=1 and convert to all 7 formats
+# Generate SF=1 and convert to all 8 formats
 python3 bench.py prepare tpch --sf 1
 
 # Run all 22 TPC-H queries (1 warmup + 3 timed iterations)
