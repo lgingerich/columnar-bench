@@ -501,13 +501,13 @@ fn discover_queries(queries_dir: &Path, filter: Option<&str>) -> Result<Vec<(usi
 }
 
 fn split_sql_statements(sql: &str) -> Vec<String> {
-    sql.split(';')
-        .map(|s| {
-            s.lines()
-                .filter(|l| !l.trim_start().starts_with("--"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+    let stripped = sql
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    stripped
+        .split(';')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
