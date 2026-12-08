@@ -1798,6 +1798,8 @@ dependencies = [
  "tokio",
  "vortex",
  "vortex-arrow",
+ "vortex-btrblocks",
+ "vortex-compressor",
  "vortex-datafusion",
 ]
 

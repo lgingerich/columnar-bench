@@ -15,6 +15,8 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 vortex = { path = "/Users/lgingerich/Documents/Code/vortex/vortex", features = ["tokio", "files", "object_store"] }
 vortex-arrow = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-arrow" }
+vortex-btrblocks = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-btrblocks" }
+vortex-compressor = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-compressor" }
 vortex-datafusion = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-datafusion" }
 
 [profile.release]

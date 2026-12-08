@@ -15,11 +15,21 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde::Serialize;
 use vortex::VortexSessionDefault;
+use vortex::array::serde::SerializedArray;
 use vortex::array::stream::ArrayStreamAdapter;
-use vortex::error::VortexError;
-use vortex::file::WriteOptionsSessionExt;
+use vortex::array::{ArrayId, Canonical, ExecutionCtx, VTable};
+use vortex::encodings::frse::{CodecConfig, Frse, frse_compress};
+use vortex::error::{VortexError, VortexResult};
+use vortex::file::{OpenOptionsSessionExt, WriteOptionsSessionExt, WriteStrategyBuilder};
+use vortex::layout::layouts::flat::Flat;
+use vortex::layout::{LayoutRef, LayoutStrategy};
 use vortex::session::VortexSession;
 use vortex_arrow::ArrowSessionExt;
+use vortex_btrblocks::schemes::string as btr_string;
+use vortex_btrblocks::{
+    ArrayAndStats, BtrBlocksCompressorBuilder, CompressorContext, Encoded, Scheme, SchemeExt,
+};
+use vortex_compressor::scheme::{CompressionEstimate, EstimateVerdict};
 use vortex_datafusion::VortexFormatFactory;
 
 #[derive(Parser)]
@@ -70,20 +80,87 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Inspect per-column layouts and array encodings of a Vortex file
+    Inspect {
+        #[arg(long)]
+        path: PathBuf,
+    },
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Format {
     VortexFrse,
+    VortexFrseForced,
 }
 
 impl Format {
     fn as_str(self) -> &'static str {
         match self {
             Format::VortexFrse => "vortex-frse",
+            Format::VortexFrseForced => "vortex-frse-forced",
         }
     }
+}
+
+/// Forces `vortex.frse` on every `Utf8` column without sampling other string schemes.
+#[derive(Debug)]
+struct ForcedFrseScheme;
+
+impl Scheme for ForcedFrseScheme {
+    fn scheme_name(&self) -> &'static str {
+        "vortex.string.frse.forced"
+    }
+
+    fn matches(&self, canonical: &Canonical) -> bool {
+        canonical.dtype().is_utf8()
+    }
+
+    fn produced_encodings(&self) -> Vec<ArrayId> {
+        vec![Frse.id()]
+    }
+
+    fn expected_compression_ratio(
+        &self,
+        _data: &ArrayAndStats,
+        _compress_ctx: CompressorContext,
+        _exec_ctx: &mut ExecutionCtx,
+    ) -> CompressionEstimate {
+        CompressionEstimate::Verdict(EstimateVerdict::AlwaysUse)
+    }
+
+    fn encode(
+        &self,
+        data: &ArrayAndStats,
+        _compress_ctx: &CompressorContext,
+        _exec_ctx: &mut ExecutionCtx,
+    ) -> VortexResult<Encoded> {
+        Encoded::of_leaf(data.array().clone(), move |input, exec_ctx| {
+            frse_compress(&input, CodecConfig::default(), exec_ctx)
+        })
+    }
+}
+
+static FORCED_FRSE_SCHEME: ForcedFrseScheme = ForcedFrseScheme;
+
+fn build_forced_frse_strategy(session: &VortexSession) -> Arc<dyn LayoutStrategy> {
+    // Excluding `StringDictScheme` also causes layout-level `DictStrategy` to fall back
+    // for all `Utf8` columns (since its probe compressor never produces a `Dict` array
+    // for strings), while keeping `DictStrategy` and all numeric/bool/decimal/binary
+    // BtrBlocks schemes unchanged.
+    let btr_builder = BtrBlocksCompressorBuilder::from_session(session)
+        .exclude_schemes([
+            btr_string::StringDictScheme.id(),
+            btr_string::FSSTScheme.id(),
+            btr_string::OnPairScheme::default().id(),
+            btr_string::FrseScheme::DEFAULT.id(),
+            btr_string::NullDominatedSparseScheme.id(),
+        ])
+        .with_new_scheme(&FORCED_FRSE_SCHEME);
+
+    WriteStrategyBuilder::from_session(session)
+        .with_btrblocks_builder(btr_builder)
+        .build()
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, Serialize)]
@@ -172,7 +249,81 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        Commands::Inspect { path } => run_inspect(&path).await,
     }
+}
+
+async fn collect_encodings(
+    layout: &LayoutRef,
+    segment_source: &Arc<dyn vortex::layout::segments::SegmentSource>,
+    session: &VortexSession,
+    layouts_out: &mut std::collections::BTreeSet<String>,
+    encodings_out: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    let lid = layout.encoding_id().to_string();
+    layouts_out.insert(lid.clone());
+    if let Some(flat) = layout.as_opt::<Flat>() {
+        let segment = segment_source.request(flat.segment_id()).await?;
+        let parts = if let Some(tree) = flat.array_tree() {
+            SerializedArray::from_flatbuffer_and_segment(tree.clone(), segment)?
+        } else {
+            SerializedArray::try_from(segment)?
+        };
+        let row_count = usize::try_from(flat.row_count())?;
+        let arr = parts.decode(flat.dtype(), row_count, flat.array_ctx(), session)?;
+        encodings_out.insert(arr.encoding_id().to_string());
+        return Ok(());
+    }
+    let children = layout.children()?;
+    let child_names: Vec<String> = layout.child_names().map(|n| n.to_string()).collect();
+    for (idx, child) in children.iter().enumerate() {
+        // Skip zone-map statistics tables so we only report data encodings.
+        if lid == "vortex.zoned" && child_names.get(idx).map(String::as_str) == Some("zones") {
+            continue;
+        }
+        Box::pin(collect_encodings(
+            child,
+            segment_source,
+            session,
+            layouts_out,
+            encodings_out,
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
+async fn run_inspect(path: &Path) -> Result<()> {
+    let session = VortexSession::default();
+    let file = session
+        .open_options()
+        .open_path(path)
+        .await
+        .map_err(|e| anyhow::anyhow!("open {}: {e}", path.display()))?;
+    let root = file.footer().layout().clone();
+    let seg_src = file.segment_source();
+    println!(
+        "File: {} (rows={}, root={})",
+        path.display(),
+        file.row_count(),
+        root.encoding_id()
+    );
+    let children = root.children()?;
+    let names: Vec<String> = root.child_names().map(|n| n.to_string()).collect();
+    for (idx, child) in children.iter().enumerate() {
+        let name = names.get(idx).map(String::as_str).unwrap_or("?");
+        let mut layouts = std::collections::BTreeSet::new();
+        let mut encodings = std::collections::BTreeSet::new();
+        collect_encodings(child, &seg_src, &session, &mut layouts, &mut encodings).await?;
+        println!(
+            "  {:<20} dtype={:<12} layouts={:?} encodings={:?}",
+            name,
+            child.dtype(),
+            layouts,
+            encodings
+        );
+    }
+    Ok(())
 }
 
 fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
@@ -240,7 +391,12 @@ fn collect_parquet_files(input: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-async fn convert_one_file(src: &Path, dst: &Path, binary_as_string: bool) -> Result<()> {
+async fn convert_one_file(
+    src: &Path,
+    dst: &Path,
+    format: Format,
+    binary_as_string: bool,
+) -> Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -269,8 +425,11 @@ async fn convert_one_file(src: &Path, dst: &Path, binary_as_string: bool) -> Res
         })),
     );
     let mut out_file = tokio::fs::File::create(dst).await?;
-    session
-        .write_options()
+    let mut write_opts = session.write_options();
+    if format == Format::VortexFrseForced {
+        write_opts = write_opts.with_strategy(build_forced_frse_strategy(&session));
+    }
+    write_opts
         .write(&mut out_file, stream)
         .await
         .map_err(|e| anyhow::anyhow!("vortex write error: {e}"))?;
@@ -307,7 +466,7 @@ async fn run_convert(
             src.display(),
             dst.display()
         );
-        convert_one_file(src, &dst, binary_as_string).await?;
+        convert_one_file(src, &dst, format, binary_as_string).await?;
 
         let in_bytes = fs::metadata(src)?.len();
         let out_bytes = fs::metadata(&dst)?.len();
