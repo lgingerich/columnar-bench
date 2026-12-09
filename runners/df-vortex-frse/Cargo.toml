@@ -5,11 +5,11 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
-arrow = { version = "60.1.0", features = ["prettyprint", "chrono-tz"] }
+arrow = { version = "60.2.0", features = ["prettyprint", "chrono-tz"] }
 clap = { version = "4", features = ["derive"] }
 datafusion = "56.0"
 futures = "0.3"
-parquet = { version = "60.1.0", features = ["arrow", "async", "zstd", "snap"] }
+parquet = { version = "60.2.0", features = ["arrow", "async", "zstd", "snap"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -18,6 +18,24 @@ vortex-arrow = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-arrow" }
 vortex-btrblocks = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-btrblocks" }
 vortex-compressor = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-compressor" }
 vortex-datafusion = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-datafusion" }
+
+[patch.crates-io]
+arrow = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow" }
+arrow-arith = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-arith" }
+arrow-array = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-array" }
+arrow-buffer = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-buffer" }
+arrow-cast = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-cast" }
+arrow-cmp = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-cmp" }
+arrow-csv = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-csv" }
+arrow-data = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-data" }
+arrow-ipc = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-ipc" }
+arrow-json = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-json" }
+arrow-ord = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-ord" }
+arrow-row = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-row" }
+arrow-schema = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-schema" }
+arrow-select = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-select" }
+arrow-string = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-string" }
+parquet = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/parquet" }
 
 [profile.release]
 lto = "thin"
