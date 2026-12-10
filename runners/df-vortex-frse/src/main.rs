@@ -591,13 +591,10 @@ async fn run_bench(
         config = config.with_target_partitions(p);
     }
 
-    let factory = if projection_pushdown {
-        let mut opts = VortexTableOptions::default();
-        opts.projection_pushdown = true;
-        Arc::new(VortexFormatFactory::new().with_options(opts))
-    } else {
-        Arc::new(VortexFormatFactory::new())
-    };
+    let mut opts = VortexTableOptions::default();
+    opts.scan_v2 = true;
+    opts.projection_pushdown = projection_pushdown;
+    let factory = Arc::new(VortexFormatFactory::new().with_options(opts));
     let mut state_builder = SessionStateBuilder::new()
         .with_config(config)
         .with_default_features()

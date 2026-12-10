@@ -24,7 +24,7 @@ use vortex::error::VortexError;
 use vortex::file::WriteOptionsSessionExt;
 use vortex::session::VortexSession;
 use vortex_arrow::ArrowSessionExt;
-use vortex_datafusion::VortexFormatFactory;
+use vortex_datafusion::{VortexFormatFactory, VortexTableOptions};
 
 #[derive(Parser)]
 #[command(name = "df-parquet-vortex")]
@@ -552,7 +552,9 @@ async fn run_bench(
         parquet_opts.schema_force_view_types = true;
     }
 
-    let factory = Arc::new(VortexFormatFactory::new());
+    let mut vortex_opts = VortexTableOptions::default();
+    vortex_opts.scan_v2 = true;
+    let factory = Arc::new(VortexFormatFactory::new().with_options(vortex_opts));
     let mut state_builder = SessionStateBuilder::new()
         .with_config(config)
         .with_default_features()
