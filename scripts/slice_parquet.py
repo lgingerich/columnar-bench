@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stream a row-limited prefix of a parquet file to a local parquet.
 
-Used by lib/download-otel-logs for smoke scales: read only the row groups needed
+Used by `bench.py prepare searchbench`: reads only the row groups needed
 to reach <rows> (HTTP byte-range when SOURCE is a URL), slicing the final group
 for exactly <rows>. Schema preserved verbatim so engines read it like a real part.
 

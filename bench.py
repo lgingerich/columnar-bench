@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Unified DataFusion columnar format benchmark harness (TPC-H & ClickBench).
+"""Unified DataFusion columnar format benchmark harness (TPC-H, ClickBench, SearchBench, Blockchain).
 
 Compares:
-  - parquet-snappy     (Parquet + Snappy, dictionary enabled)
-  - parquet-zstd       (Parquet + Zstd, dictionary enabled)
-  - parquet-frse       (Parquet + UNCOMPRESSED, Encoding::FRSE on all string/binary cols)
-  - parquet-frse-zstd  (Parquet + Zstd, Encoding::FRSE on all string/binary cols)
+  - parquet-zstd        (Parquet + Zstd, dictionary enabled)
+  - parquet-frse        (Parquet + UNCOMPRESSED, Encoding::FRSE on all string/binary cols)
+  - parquet-frse-zstd   (Parquet + Zstd, Encoding::FRSE on all string/binary cols)
   - parquet-frse-hybrid (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FRSE on string/binary cols)
-  - vortex             (Vortex v0.96)
-  - vortex-frse        (Local Vortex fork with FRSE enabled in BtrBlocks)
-  - lance              (Lance v15.0)
+  - vortex              (Local Vortex + scan_v2, FrseScheme excluded)
+  - vortex-frse         (Local Vortex + scan_v2, vortex-frse enabled in BtrBlocks)
+  - lance               (Lance v15.0)
 """
 
 from __future__ import annotations
@@ -34,7 +33,6 @@ RESULTS_DIR = ROOT / "results"
 QUERIES_DIR = ROOT / "queries"
 
 ALL_FORMATS = [
-    "parquet-snappy",
     "parquet-zstd",
     "parquet-frse",
     "parquet-frse-zstd",
@@ -509,7 +507,7 @@ def main() -> None:
     p_prep.add_argument("suite", choices=["tpch", "clickbench", "searchbench", "blockchain"])
     p_prep.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
     p_prep.add_argument("--rows", type=int, default=100_000_000, help="SearchBench row count (default: 100000000)")
-    p_prep.add_argument("--source", help="Existing hits.parquet path (skips download)")
+    p_prep.add_argument("--source", help="Existing raw parquet file or directory (skips download/fetch)")
     p_prep.add_argument("--formats", default=",".join(ALL_FORMATS))
     p_prep.add_argument("--profile", choices=["release", "debug"], default="release")
     p_prep.add_argument(

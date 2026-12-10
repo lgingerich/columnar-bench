@@ -81,7 +81,6 @@ enum Commands {
 #[derive(Copy, Clone, Debug, ValueEnum, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Format {
-    ParquetSnappy,
     ParquetZstd,
     ParquetFrse,
     ParquetFrseZstd,
@@ -93,7 +92,6 @@ enum Format {
 impl Format {
     fn as_str(self) -> &'static str {
         match self {
-            Format::ParquetSnappy => "parquet-snappy",
             Format::ParquetZstd => "parquet-zstd",
             Format::ParquetFrse => "parquet-frse",
             Format::ParquetFrseZstd => "parquet-frse-zstd",
@@ -260,9 +258,6 @@ fn transform_batch(
 fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
     let mut builder = WriterProperties::builder();
     match format {
-        Format::ParquetSnappy => {
-            builder = builder.set_compression(Compression::SNAPPY);
-        }
         Format::ParquetZstd => {
             builder = builder.set_compression(Compression::ZSTD(ZstdLevel::default()));
         }
