@@ -15,12 +15,15 @@ Compares:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -54,9 +57,13 @@ def runner_bin(fmt: str, profile: str = "release") -> Path:
     return PV_RUNNER_DIR / "target" / profile / "df-parquet-vortex"
 
 
+_LOG_LOCK = threading.Lock()
+
+
 def log_status(msg: str) -> None:
     ts = datetime.now().strftime("%H:%M:%S")
-    print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
+    with _LOG_LOCK:
+        print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
 
 
 def fmt_duration(seconds: float) -> str:
@@ -251,17 +258,19 @@ def cmd_prepare(args: argparse.Namespace) -> None:
         binary_as_string = True
 
     t_all = time.monotonic()
+    tasks: list[tuple[int, str, list[str], Path]] = []
     for idx, fmt in enumerate(fmts, 1):
         out_dir = base / fmt
-        if out_dir.exists() and not args.force:
+        report_file = base / f"convert-{fmt}.json"
+        if out_dir.exists() and report_file.exists() and not args.force:
             log_status(f"[{idx}/{len(fmts)}] [skip] {out_dir} already exists (use --force to reconvert)")
             continue
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
         bin_path = runner_bin(fmt, args.profile)
         if not bin_path.exists():
             raise SystemExit(f"Runner binary not found: {bin_path}. Run `python3 bench.py build` first.")
 
-        log_status(f"=== [{idx}/{len(fmts)}] Preparing {tag} / {fmt} ===")
-        report_file = base / f"convert-{fmt}.json"
         if fmt == "lance":
             cmd = [
                 str(bin_path),
@@ -288,7 +297,38 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             ]
         if binary_as_string:
             cmd.append("--binary-as-string")
-        run_cmd(cmd, label=f"prepare {tag}/{fmt}", watch_dir=out_dir)
+        tasks.append((idx, fmt, cmd, out_dir))
+
+    if tasks:
+        max_workers = args.jobs if args.jobs and args.jobs > 0 else min(len(tasks), max(1, os.cpu_count() or 4))
+        max_workers = min(max_workers, len(tasks))
+        if max_workers == 1:
+            for idx, fmt, cmd, out_dir in tasks:
+                log_status(f"=== [{idx}/{len(fmts)}] Preparing {tag} / {fmt} ===")
+                run_cmd(cmd, label=f"prepare {tag}/{fmt}", watch_dir=out_dir)
+        else:
+            log_status(f"=== Preparing {len(tasks)} format(s) for {tag} in parallel (jobs={max_workers}) ===")
+
+            def _run_one(task: tuple[int, str, list[str], Path]) -> str:
+                idx, fmt, cmd, out_dir = task
+                log_status(f"=== [{idx}/{len(fmts)}] Preparing {tag} / {fmt} ===")
+                run_cmd(cmd, label=f"prepare {tag}/{fmt}", watch_dir=out_dir)
+                return fmt
+
+            errors: list[tuple[str, Exception]] = []
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                future_to_fmt = {pool.submit(_run_one, t): t[1] for t in tasks}
+                for fut in as_completed(future_to_fmt):
+                    fmt = future_to_fmt[fut]
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        errors.append((fmt, exc))
+                        log_status(f"[error] prepare {tag}/{fmt} failed: {exc}")
+            if errors:
+                failed = ", ".join(f for f, _ in errors)
+                raise SystemExit(f"Prepare failed for format(s): {failed}")
+
     log_status(f"=== Prepare {tag} complete in {fmt_duration(time.monotonic() - t_all)} ===")
 
 
@@ -472,6 +512,13 @@ def main() -> None:
     p_prep.add_argument("--source", help="Existing hits.parquet path (skips download)")
     p_prep.add_argument("--formats", default=",".join(ALL_FORMATS))
     p_prep.add_argument("--profile", choices=["release", "debug"], default="release")
+    p_prep.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel format conversions (default: min(formats, cpu_count); use 1 for sequential)",
+    )
     p_prep.add_argument("--force", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)
 
