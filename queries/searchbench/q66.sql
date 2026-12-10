@@ -1,0 +1,1 @@
+SELECT "SeverityText", count(*) AS cnt FROM hits WHERE "ServiceName" = 'frontend' AND ("Body" ILIKE '%failed%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])failed($|[^a-zA-Z0-9])', 'i')) GROUP BY "SeverityText" ORDER BY cnt DESC;

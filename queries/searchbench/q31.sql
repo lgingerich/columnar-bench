@@ -1,0 +1,1 @@
+SELECT count(*) FROM hits WHERE "ServiceName" = 'frontend' AND ("Body" ILIKE '%failed%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])failed($|[^a-zA-Z0-9])', 'i')) AND "Timestamp" BETWEEN '2025-09-23T00:00:00Z' AND '2025-09-23T06:00:00Z';

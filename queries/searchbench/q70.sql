@@ -1,0 +1,1 @@
+SELECT "Timestamp", "ServiceName", "SeverityText", "Body" FROM hits WHERE ("Body" ILIKE '%error%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])error($|[^a-zA-Z0-9])', 'i')) AND "Timestamp" BETWEEN '2025-09-23T00:00:00Z' AND '2025-09-23T06:00:00Z' ORDER BY "Timestamp" DESC LIMIT 100;

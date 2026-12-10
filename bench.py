@@ -46,6 +46,7 @@ VORTEX_FRSE_RUNNER_DIR = ROOT / "runners" / "df-vortex-frse"
 LANCE_RUNNER_DIR = ROOT / "runners" / "df-lance"
 
 CLICKBENCH_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
+SEARCHBENCH_URL = "https://public-pme.s3.eu-west-3.amazonaws.com/text_bench/part_000.parquet"
 
 
 def runner_bin(fmt: str, profile: str = "release") -> Path:
@@ -80,13 +81,19 @@ def cmd_build(args: argparse.Namespace) -> None:
         run_cmd(["cargo", "build", *profile_flag], cwd=LANCE_RUNNER_DIR)
 
 
-def dataset_tag(suite: str, sf: str) -> str:
-    return f"tpch-sf{sf}" if suite == "tpch" else "clickbench"
+def dataset_tag(suite: str, sf: str, rows: int | None = None) -> str:
+    if suite == "tpch":
+        return f"tpch-sf{sf}"
+    if suite == "searchbench":
+        n = rows or 100_000_000
+        label = f"{n // 1_000_000}m" if n % 1_000_000 == 0 else str(n)
+        return f"searchbench-{label}"
+    return "clickbench"
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
     fmts = parse_formats(args.formats)
-    tag = dataset_tag(args.suite, args.sf)
+    tag = dataset_tag(args.suite, args.sf, getattr(args, "rows", None))
     base = DATA_DIR / tag
     raw_dir = base / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -111,6 +118,32 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                 ]
             )
         src_path = raw_dir
+        binary_as_string = False
+    elif args.suite == "searchbench":
+        if args.source:
+            src_path = Path(args.source).resolve()
+        else:
+            hits = raw_dir / "hits.parquet"
+            if not hits.exists() or args.force:
+                slicer = ROOT / "scripts" / "slice_parquet.py"
+                run_cmd(
+                    [
+                        "uv",
+                        "run",
+                        "--with",
+                        "pyarrow",
+                        "--with",
+                        "requests",
+                        "python3",
+                        str(slicer),
+                        SEARCHBENCH_URL,
+                        "--rows",
+                        str(args.rows),
+                        "--out",
+                        str(hits),
+                    ]
+                )
+            src_path = hits
         binary_as_string = False
     else:
         if args.source:
@@ -164,7 +197,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 
 def cmd_run(args: argparse.Namespace) -> None:
     fmts = parse_formats(args.formats)
-    tag = dataset_tag(args.suite, args.sf)
+    tag = dataset_tag(args.suite, args.sf, getattr(args, "rows", None))
     base = DATA_DIR / tag
     out_dir = Path(args.results_dir) if args.results_dir else (RESULTS_DIR / tag)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -333,17 +366,19 @@ def main() -> None:
     p_build.set_defaults(func=cmd_build)
 
     p_prep = sub.add_parser("prepare", help="Generate/download dataset and convert to formats")
-    p_prep.add_argument("suite", choices=["tpch", "clickbench"])
+    p_prep.add_argument("suite", choices=["tpch", "clickbench", "searchbench"])
     p_prep.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
-    p_prep.add_argument("--source", help="Existing ClickBench hits.parquet path (skips download)")
+    p_prep.add_argument("--rows", type=int, default=100_000_000, help="SearchBench row count (default: 100000000)")
+    p_prep.add_argument("--source", help="Existing hits.parquet path (skips download)")
     p_prep.add_argument("--formats", default=",".join(ALL_FORMATS))
     p_prep.add_argument("--profile", choices=["release", "debug"], default="release")
     p_prep.add_argument("--force", action="store_true")
     p_prep.set_defaults(func=cmd_prepare)
 
     p_run = sub.add_parser("run", help="Run benchmark queries across formats")
-    p_run.add_argument("suite", choices=["tpch", "clickbench"])
+    p_run.add_argument("suite", choices=["tpch", "clickbench", "searchbench"])
     p_run.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
+    p_run.add_argument("--rows", type=int, default=100_000_000, help="SearchBench row count (default: 100000000)")
     p_run.add_argument("--formats", default=",".join(ALL_FORMATS))
     p_run.add_argument("--queries", help="Comma-separated query IDs (e.g. 1,6,14)")
     p_run.add_argument("--warmup", type=int, default=1)

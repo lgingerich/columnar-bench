@@ -117,6 +117,7 @@ impl Format {
 enum Suite {
     Tpch,
     Clickbench,
+    Searchbench,
 }
 
 #[derive(Serialize)]
@@ -606,6 +607,16 @@ async fn run_bench(
                     .collect()
                     .await?;
             }
+        }
+        Suite::Searchbench => {
+            let ext = format.file_ext();
+            let single = data_dir.join(format!("hits.{ext}"));
+            let target = if single.exists() {
+                single
+            } else {
+                data_dir.to_path_buf()
+            };
+            register_table_for_format(&ctx, "hits", &target, format).await?;
         }
     }
 

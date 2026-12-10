@@ -61,6 +61,7 @@ enum Commands {
 enum Suite {
     Tpch,
     Clickbench,
+    Searchbench,
 }
 
 #[derive(Serialize)]
@@ -383,6 +384,11 @@ async fn run_bench(
                     .collect()
                     .await?;
             }
+        }
+        Suite::Searchbench => {
+            let ds_path = data_dir.join("hits.lance");
+            let ds = Dataset::open(ds_path.to_string_lossy().as_ref()).await?;
+            ctx.register_table("hits", Arc::new(ds))?;
         }
     }
 

@@ -1,0 +1,1 @@
+SELECT count(DISTINCT a."TraceId") FROM hits a JOIN hits b ON a."TraceId" = b."TraceId" WHERE a."TraceId" != '' AND ((a."Body" ILIKE '%charge%' AND regexp_like(a."Body", '(^|[^a-zA-Z0-9])charge($|[^a-zA-Z0-9])', 'i')) AND (a."Body" ILIKE '%request%' AND regexp_like(a."Body", '(^|[^a-zA-Z0-9])request($|[^a-zA-Z0-9])', 'i'))) AND b."ServiceName" = 'frontend';

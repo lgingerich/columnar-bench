@@ -171,6 +171,7 @@ fn build_forced_frse_strategy(session: &VortexSession) -> Arc<dyn LayoutStrategy
 enum Suite {
     Tpch,
     Clickbench,
+    Searchbench,
 }
 
 #[derive(Serialize)]
@@ -654,6 +655,15 @@ async fn run_bench(
                     .collect()
                     .await?;
             }
+        }
+        Suite::Searchbench => {
+            let single = data_dir.join("hits.vortex");
+            let target = if single.exists() {
+                single
+            } else {
+                data_dir.to_path_buf()
+            };
+            register_vortex_table(&ctx, "hits", &target).await?;
         }
     }
 

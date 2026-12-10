@@ -1,0 +1,1 @@
+SELECT count(*) FROM hits WHERE ("Body" ILIKE '%post%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])post([^a-zA-Z0-9]+)to([^a-zA-Z0-9]+)email([^a-zA-Z0-9]+)service([^a-zA-Z0-9]+)expected([^a-zA-Z0-9]+)200([^a-zA-Z0-9]+)got([^a-zA-Z0-9]+)500($|[^a-zA-Z0-9])', 'i'));
