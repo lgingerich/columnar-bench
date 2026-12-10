@@ -1768,6 +1768,7 @@ dependencies = [
  "tokio",
  "vortex",
  "vortex-arrow",
+ "vortex-btrblocks",
  "vortex-datafusion",
 ]
 
@@ -3892,10 +3893,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vortex"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22c4e88c763d5bc39f51f17c10475fdbb76498b13d98e8be4b131d07108cf3b5"
+version = "0.1.0"
 dependencies = [
+ "vortex-aggregates",
  "vortex-alp",
  "vortex-array",
  "vortex-arrow",
@@ -3906,10 +3906,12 @@ dependencies = [
  "vortex-decimal-byte-parts",
  "vortex-edition",
  "vortex-elias-fano",
+ "vortex-enum",
  "vortex-error",
  "vortex-expr",
  "vortex-fastlanes",
  "vortex-file",
+ "vortex-frse",
  "vortex-fsst",
  "vortex-functions",
  "vortex-io",
@@ -3923,6 +3925,7 @@ dependencies = [
  "vortex-sequence",
  "vortex-session",
  "vortex-sparse",
+ "vortex-temporal",
  "vortex-utils",
  "vortex-uuid",
  "vortex-zigzag",
@@ -3930,10 +3933,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "vortex-aggregates"
+version = "0.1.0"
+dependencies = [
+ "itertools 0.14.0",
+ "num-traits",
+ "prost",
+ "vortex-array",
+ "vortex-buffer",
+ "vortex-compute",
+ "vortex-error",
+ "vortex-mask",
+ "vortex-session",
+ "vortex-utils",
+]
+
+[[package]]
 name = "vortex-alp"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "558bbec83bccb01f7e2024ea1723505149387374d317875e5216cbca170eb195"
+version = "0.1.0"
 dependencies = [
  "alp",
  "fearless_simd",
@@ -3941,8 +3958,10 @@ dependencies = [
  "itertools 0.14.0",
  "num-traits",
  "prost",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
+ "vortex-compute",
  "vortex-error",
  "vortex-fastlanes",
  "vortex-functions",
@@ -3952,15 +3971,12 @@ dependencies = [
 
 [[package]]
 name = "vortex-array"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3584c313ca8f39275433141ccb26a93196891034fa4f4a0982c9d5fca3ec1781"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "arcref",
  "arrow-buffer",
  "bytes",
- "cfg-if",
  "enum-iterator",
  "fearless_simd",
  "fearless_simd_macros",
@@ -3970,7 +3986,6 @@ dependencies = [
  "humansize",
  "inventory",
  "itertools 0.14.0",
- "jiff",
  "num-traits",
  "num_enum",
  "parking_lot 0.12.5",
@@ -3995,9 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-array-macros"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12de6a47e9a7206d86bcfe1924fd5b9d6fca3e65cdb340d7c239ebf497669b8f"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4006,9 +4019,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-arrow"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "542ce9a944fbe493dbe501c8d832fb7363e33552dad48977c41bade08c1c2a7e"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -4029,18 +4040,18 @@ dependencies = [
  "vortex-mask",
  "vortex-scan",
  "vortex-session",
+ "vortex-temporal",
 ]
 
 [[package]]
 name = "vortex-btrblocks"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9eeb785de4a0d1a1981b7d7a2f936d6628d5c14b05842d27200bf668bf2b50d8"
+version = "0.1.0"
 dependencies = [
  "itertools 0.14.0",
  "parking_lot 0.12.5",
  "pco",
  "rand 0.10.4",
+ "vortex-aggregates",
  "vortex-alp",
  "vortex-array",
  "vortex-buffer",
@@ -4051,6 +4062,7 @@ dependencies = [
  "vortex-elias-fano",
  "vortex-error",
  "vortex-fastlanes",
+ "vortex-frse",
  "vortex-fsst",
  "vortex-mask",
  "vortex-onpair",
@@ -4058,6 +4070,7 @@ dependencies = [
  "vortex-sequence",
  "vortex-session",
  "vortex-sparse",
+ "vortex-temporal",
  "vortex-utils",
  "vortex-zigzag",
  "vortex-zstd",
@@ -4065,9 +4078,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-buffer"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599801bcb63522c32749663368e17b0010cf013f5653128a191eb07bfb7f30e8"
+version = "0.1.0"
 dependencies = [
  "allocator-api2",
  "arrow-buffer",
@@ -4082,9 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-bytebool"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48122b0c0946a7f89f4fb2bf9e97393c135ea4ddc8f36d67b40810dc6adbf16f"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "vortex-array",
@@ -4097,15 +4106,14 @@ dependencies = [
 
 [[package]]
 name = "vortex-compressor"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5d99092d44eead395c7668f068741b9717ea14e9350922b7e5a0577a7baaec9"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "parking_lot 0.12.5",
  "rand 0.10.4",
  "rustc-hash",
  "tracing",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-compute",
@@ -4116,18 +4124,14 @@ dependencies = [
 
 [[package]]
 name = "vortex-compute"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ddc9c5d5daedde365597b67fde72730573c2d0d0290cbb260faa0f378f6541b"
+version = "0.1.0"
 dependencies = [
  "vortex-buffer",
 ]
 
 [[package]]
 name = "vortex-datafusion"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c6f5e855e65b40c6578c03defdb9dccf71f4612646380596d2251edbb8516ca"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -4159,12 +4163,11 @@ dependencies = [
 
 [[package]]
 name = "vortex-datetime-parts"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73204cc9b239c4d0baa887b955fb42c1e8a853b2271e7b69fad96822ff5d28a1"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "prost",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-compute",
@@ -4172,17 +4175,17 @@ dependencies = [
  "vortex-functions",
  "vortex-mask",
  "vortex-session",
+ "vortex-temporal",
 ]
 
 [[package]]
 name = "vortex-decimal-byte-parts"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f182272521e06e43fbaaf663e8171e429bfb566d15b9237651cbf24fcc1db4b"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "prost",
  "smallvec",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-compute",
@@ -4194,9 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-edition"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9370e73a1d4a2f9498b340daa7b9403c90183e83f9ab9e3c0d1d4bb59f543e61"
+version = "0.1.0"
 dependencies = [
  "parking_lot 0.12.5",
  "vortex-error",
@@ -4205,12 +4206,11 @@ dependencies = [
 
 [[package]]
 name = "vortex-elias-fano"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a9d9a29862b4f0d48652b3f13787aa9863803887ac342d2630bda8c0d44daea"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "prost",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-error",
@@ -4218,10 +4218,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vortex-enum"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "vortex-aggregates",
+ "vortex-array",
+ "vortex-buffer",
+ "vortex-error",
+ "vortex-expr",
+ "vortex-session",
+ "vortex-utils",
+]
+
+[[package]]
 name = "vortex-error"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4b75a4de7b3a1c9b04c564857e2f7d732faeea0c4e6b1a4b5ce6482e14a2b31"
+version = "0.1.0"
 dependencies = [
  "arrow-schema",
  "flatbuffers",
@@ -4233,15 +4245,14 @@ dependencies = [
 
 [[package]]
 name = "vortex-expr"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb92c43867145c9ac86940ed8351d1623ff9163a716b9b52a225df143d1ae11e"
+version = "0.1.0"
 dependencies = [
  "itertools 0.14.0",
  "parking_lot 0.12.5",
  "prost",
  "smallvec",
  "tracing",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-error",
  "vortex-session",
@@ -4250,15 +4261,14 @@ dependencies = [
 
 [[package]]
 name = "vortex-fastlanes"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "910c730e195784aac3d4dd80043d0c02ca4731115c3479ca321ab078263c3c8b"
+version = "0.1.0"
 dependencies = [
  "fastlanes",
  "fearless_simd",
  "itertools 0.14.0",
  "num-traits",
  "prost",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-compute",
@@ -4270,9 +4280,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-file"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37e2447313052fadfa399a90539ae6018604984601bb9a65e56882ed663e6fdf"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -4290,6 +4298,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "vortex-aggregates",
  "vortex-alp",
  "vortex-array",
  "vortex-arrow",
@@ -4302,6 +4311,7 @@ dependencies = [
  "vortex-error",
  "vortex-expr",
  "vortex-fastlanes",
+ "vortex-frse",
  "vortex-fsst",
  "vortex-functions",
  "vortex-io",
@@ -4320,15 +4330,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "vortex-frse"
+version = "0.1.0"
+dependencies = [
+ "frse",
+ "num-traits",
+ "prost",
+ "vortex-aggregates",
+ "vortex-array",
+ "vortex-buffer",
+ "vortex-error",
+ "vortex-functions",
+ "vortex-mask",
+ "vortex-session",
+]
+
+[[package]]
 name = "vortex-fsst"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fb0ca553181b43ef051ba38a4600145de787d896a2677d9810f055375323a03"
+version = "0.1.0"
 dependencies = [
  "fsst-rs",
  "num-traits",
  "prost",
  "simdutf8",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-error",
@@ -4340,13 +4365,10 @@ dependencies = [
 
 [[package]]
 name = "vortex-functions"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b6da76b6c2733765d01b8b547f48ef6965313307c2b91457f5bbbf77e0a4e47"
+version = "0.1.0"
 dependencies = [
  "arrow-buffer",
  "itertools 0.14.0",
- "jiff",
  "memchr",
  "num-traits",
  "parking_lot 0.12.5",
@@ -4355,6 +4377,7 @@ dependencies = [
  "regex-syntax",
  "rustc-hash",
  "tracing",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-compute",
@@ -4367,9 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-io"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389189d94c4dcaa0c6089c4acdef3f3630757f65e8da15dab24719e1526c17ec"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-executor",
@@ -4398,9 +4419,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-ipc"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f1f9ac3bee744aadaf34b11b0c8dd5d62dea6b57dfe8ef5400e3481fa359e65"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "flatbuffers",
@@ -4415,13 +4434,12 @@ dependencies = [
 
 [[package]]
 name = "vortex-json"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21a7ec2ac8b2edb452ebbd849d3f7697721a00a6a3bb815ec72983fc60317672"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "prost",
+ "serde",
  "serde_json",
  "vortex-array",
  "vortex-arrow",
@@ -4434,9 +4452,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-layout"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0b5106e47406946c7cd007c8a64fc268f2e20c1a1c21b5762cbcf5bcfd34e5c"
+version = "0.1.0"
 dependencies = [
  "arcref",
  "arrow-array",
@@ -4463,6 +4479,7 @@ dependencies = [
  "tracing",
  "twox-hash",
  "uuid",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-arrow",
  "vortex-btrblocks",
@@ -4482,9 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-mask"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f86a0073e5c7e6ab342e7607f02638578d7dc0401864459959b4c142a62d88"
+version = "0.1.0"
 dependencies = [
  "itertools 0.14.0",
  "vortex-buffer",
@@ -4493,9 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-metrics"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1c94d145c913c8648f38de73be21ee0b4c1473238d268897ea4eca30cf12045"
+version = "0.1.0"
 dependencies = [
  "parking_lot 0.12.5",
  "sketches-ddsketch",
@@ -4503,13 +4516,12 @@ dependencies = [
 
 [[package]]
 name = "vortex-onpair"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5598a885627f35dd80c705149f6f1cf6820de4f8780f5bde6ca55c2666c2337c"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "onpair",
  "prost",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-error",
@@ -4520,9 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-parquet-variant"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cf09584a796ab40643723bb4f2d01ad96e06bf925f62a3ba7833cb28e603400"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -4540,13 +4550,12 @@ dependencies = [
  "vortex-json",
  "vortex-mask",
  "vortex-session",
+ "vortex-temporal",
 ]
 
 [[package]]
 name = "vortex-pco"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "796e8fbc261a8644759e87468ff2b002900407d40fa3e9fd614d07e9e5334235"
+version = "0.1.0"
 dependencies = [
  "pco",
  "prost",
@@ -4559,9 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-scan"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5f634357f418745485bfd976a96811ec4a663b0590abc1f9d3ae2db0213806e"
+version = "0.1.0"
 dependencies = [
  "async-lock",
  "async-trait",
@@ -4575,6 +4582,7 @@ dependencies = [
  "sketches-ddsketch",
  "smallvec",
  "tracing",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-error",
@@ -4588,13 +4596,12 @@ dependencies = [
 
 [[package]]
 name = "vortex-sequence"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "602c902003906552fb6763d245ddf67b4b105ce476e3ff69fe26cc3134e2f2b6"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "prost",
  "smallvec",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
  "vortex-compute",
@@ -4607,9 +4614,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-session"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a867671abe5e2bc4ec5b16c2af84037bede4bcefa25822494878ec80ce9b250"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "lasso",
@@ -4620,15 +4625,15 @@ dependencies = [
 
 [[package]]
 name = "vortex-sparse"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a08c67d288f5e34b1be9ef1eadc9f2a0719c802251656f181cabaa63905d104"
+version = "0.1.0"
 dependencies = [
  "itertools 0.14.0",
  "num-traits",
  "prost",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-buffer",
+ "vortex-compute",
  "vortex-error",
  "vortex-functions",
  "vortex-mask",
@@ -4636,10 +4641,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "vortex-temporal"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "num_enum",
+ "prost",
+ "vortex-aggregates",
+ "vortex-array",
+ "vortex-buffer",
+ "vortex-error",
+ "vortex-expr",
+ "vortex-mask",
+ "vortex-session",
+]
+
+[[package]]
 name = "vortex-utils"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e152ae9d72f6f413f241f0922d4674d98f6eac88e34abfc4e0dc7e86c3d0d75a"
+version = "0.1.0"
 dependencies = [
  "dashmap",
  "hashbrown 0.17.2",
@@ -4647,13 +4666,12 @@ dependencies = [
 
 [[package]]
 name = "vortex-uuid"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a0545d2fdb3b35ecbde2cb55f104dce1c963bd0523180d403aa9e468e7a2085"
+version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "uuid",
+ "vortex-aggregates",
  "vortex-array",
  "vortex-arrow",
  "vortex-buffer",
@@ -4664,9 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-zigzag"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be0cd6d3cac7ef42b4bf1919db2fdb3178078c75b88356f10340a98573d1d6de"
+version = "0.1.0"
 dependencies = [
  "num-traits",
  "vortex-array",
@@ -4680,9 +4696,7 @@ dependencies = [
 
 [[package]]
 name = "vortex-zstd"
-version = "0.96.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee05f3707b0b1f57c630aa76f75d3c49b974e4954f428b9582298d0348c3facd"
+version = "0.1.0"
 dependencies = [
  "itertools 0.14.0",
  "num-traits",

@@ -1,0 +1,17 @@
+-- Q17: Three-way join — contract deployments and their emitted deployment logs by builder
+SELECT
+    b.miner,
+    COUNT(DISTINCT t.hash) AS deployed_contracts,
+    COUNT(l.log_index) AS deployment_logs,
+    SUM(CAST(t.receipt_gas_used AS BIGINT)) AS deploy_gas_used
+FROM blocks b
+JOIN transactions t
+    ON b.hash = t.block_hash
+LEFT JOIN logs l
+    ON t.block_hash = l.block_hash
+   AND t.hash = l.transaction_hash
+WHERE t.to_address IS NULL
+  AND t.receipt_contract_address IS NOT NULL
+GROUP BY b.miner
+ORDER BY deployed_contracts DESC
+LIMIT 20;

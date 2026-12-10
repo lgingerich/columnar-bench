@@ -62,6 +62,7 @@ enum Suite {
     Tpch,
     Clickbench,
     Searchbench,
+    Blockchain,
 }
 
 #[derive(Serialize)]
@@ -354,7 +355,7 @@ async fn run_bench(
     let ctx = SessionContext::new_with_config(config);
 
     match suite {
-        Suite::Tpch => {
+        Suite::Tpch | Suite::Blockchain => {
             for entry in fs::read_dir(data_dir)? {
                 let path = entry?.path();
                 if path.is_dir() && path.extension().and_then(|e| e.to_str()) == Some("lance") {

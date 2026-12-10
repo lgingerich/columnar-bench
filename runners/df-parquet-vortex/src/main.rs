@@ -21,9 +21,11 @@ use serde::Serialize;
 use vortex::VortexSessionDefault;
 use vortex::array::stream::ArrayStreamAdapter;
 use vortex::error::VortexError;
-use vortex::file::WriteOptionsSessionExt;
+use vortex::file::{WriteOptionsSessionExt, WriteStrategyBuilder};
 use vortex::session::VortexSession;
 use vortex_arrow::ArrowSessionExt;
+use vortex_btrblocks::schemes::string as btr_string;
+use vortex_btrblocks::{BtrBlocksCompressorBuilder, SchemeExt};
 use vortex_datafusion::{VortexFormatFactory, VortexTableOptions};
 
 #[derive(Parser)]
@@ -85,6 +87,7 @@ enum Format {
     ParquetFrseZstd,
     ParquetFrseHybrid,
     Vortex,
+    VortexFrse,
 }
 
 impl Format {
@@ -96,11 +99,12 @@ impl Format {
             Format::ParquetFrseZstd => "parquet-frse-zstd",
             Format::ParquetFrseHybrid => "parquet-frse-hybrid",
             Format::Vortex => "vortex",
+            Format::VortexFrse => "vortex-frse",
         }
     }
 
     fn is_vortex(self) -> bool {
-        matches!(self, Format::Vortex)
+        matches!(self, Format::Vortex | Format::VortexFrse)
     }
 
     fn file_ext(self) -> &'static str {
@@ -118,6 +122,7 @@ enum Suite {
     Tpch,
     Clickbench,
     Searchbench,
+    Blockchain,
 }
 
 #[derive(Serialize)]
@@ -295,7 +300,7 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
                 }
             }
         }
-        Format::Vortex => unreachable!(),
+        Format::Vortex | Format::VortexFrse => unreachable!(),
     }
     builder.build()
 }
@@ -364,8 +369,22 @@ async fn convert_one_file(
             })),
         );
         let mut out_file = tokio::fs::File::create(dst).await?;
-        session
-            .write_options()
+        let mut write_opts = session.write_options();
+        match format {
+            Format::Vortex => {
+                let plain_btr = BtrBlocksCompressorBuilder::from_session(&session)
+                    .exclude_schemes([btr_string::FrseScheme::DEFAULT.id()]);
+                let plain_strategy = WriteStrategyBuilder::from_session(&session)
+                    .with_btrblocks_builder(plain_btr)
+                    .build();
+                write_opts = write_opts.with_strategy(plain_strategy);
+            }
+            Format::VortexFrse => {
+                // Default session strategy has FRSE enabled alongside native BtrBlocks schemes.
+            }
+            _ => unreachable!(),
+        }
+        write_opts
             .write(&mut out_file, stream)
             .await
             .map_err(|e| anyhow::anyhow!("vortex write error: {e}"))?;
@@ -568,7 +587,7 @@ async fn run_bench(
     let ctx = SessionContext::new_with_state(state_builder.build());
 
     match suite {
-        Suite::Tpch => {
+        Suite::Tpch | Suite::Blockchain => {
             let ext = format.file_ext();
             for entry in fs::read_dir(data_dir)? {
                 let path = entry?.path();

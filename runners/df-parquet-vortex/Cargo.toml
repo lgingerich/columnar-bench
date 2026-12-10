@@ -13,9 +13,10 @@ parquet = { version = "60.2.0", features = ["arrow", "async", "zstd", "snap"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-vortex = { version = "0.96", features = ["tokio", "files", "object_store"] }
-vortex-arrow = "0.96"
-vortex-datafusion = "0.96"
+vortex = { path = "/Users/lgingerich/Documents/Code/vortex/vortex", features = ["tokio", "files", "object_store"] }
+vortex-arrow = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-arrow" }
+vortex-btrblocks = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-btrblocks" }
+vortex-datafusion = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-datafusion" }
 
 [patch.crates-io]
 arrow = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow" }

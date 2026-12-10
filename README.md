@@ -1,6 +1,6 @@
 # columnar-bench
 
-DataFusion-based **TPC-H** and **ClickBench** benchmark suite comparing columnar file formats:
+DataFusion-based **TPC-H**, **ClickBench**, **SearchBench**, and **Blockchain (Ethereum)** benchmark suite comparing columnar file formats:
 
 | Format | Encoding / Compression | Runner |
 |---|---|---|
@@ -9,12 +9,11 @@ DataFusion-based **TPC-H** and **ClickBench** benchmark suite comparing columnar
 | `parquet-frse` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + `UNCOMPRESSED` | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
 | `parquet-frse-zstd` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + Zstd | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
 | `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary disabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
-| `vortex` | Vortex v0.96 (`vortex-datafusion`) | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
-| `vortex-frse` | Local Vortex fork (`vortex-frse` enabled in BtrBlocks + `CORE_2026_08_4`) | `df-vortex-frse` (DataFusion 56 + Arrow 60.1) |
-| `vortex-frse-forced` | Local Vortex fork forcing `vortex.frse` on all `Utf8` columns (disabling string `Dict`/`FSST`/`OnPair`/`Sparse`) | `df-vortex-frse` (DataFusion 56 + Arrow 60.1) |
+| `vortex` | Local Vortex (`vortex-datafusion` + `scan_v2`, `FrseScheme` excluded) | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
+| `vortex-frse` | Local Vortex (`vortex-frse` enabled in BtrBlocks + `scan_v2`) | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
 | `lance` | Lance v15.0 | `df-lance` (DataFusion 55 + Arrow 59.3) |
 
-> **Why three runners?** `df-parquet-vortex` keeps plain `vortex` on published `vortex-datafusion 0.96` alongside our patched `arrow-rs` `frse-encoding` Parquet formats (DataFusion 56 / Arrow 60.2), `df-vortex-frse` builds against the local Vortex fork with `vortex-frse` enabled (DataFusion 56 / Arrow 60.1), and `df-lance` targets `lance 15.0` (DataFusion 55 / Arrow 59). Splitting them into thin runners with identical CLI and JSON schemas avoids version conflicts.
+> **Why two runners?** `df-parquet-vortex` handles all Parquet and Vortex formats (including FRSE) on a single shared DataFusion 56 + Arrow 60.2 + local Vortex (`scan_v2`) stack, while `df-lance` targets `lance 15.0` (DataFusion 55 / Arrow 59.3) to avoid version conflicts.
 
 ## Quick Start
 
@@ -27,7 +26,7 @@ python3 bench.py build
 ### 2. TPC-H (requires `tpchgen-cli`)
 
 ```bash
-# Generate SF=1 and convert to all 9 formats
+# Generate SF=1 and convert to all 8 formats
 python3 bench.py prepare tpch --sf 1
 
 # Run all 22 TPC-H queries (1 warmup + 3 timed iterations)
@@ -46,7 +45,22 @@ python3 bench.py prepare clickbench --source /path/to/hits.parquet
 python3 bench.py run clickbench --warmup 1 --iterations 3
 ```
 
-### 4. Re-print comparison table from saved results
+### 4. Blockchain (Ethereum `blocks`, `transactions`, `logs`)
+
+```bash
+# Fetch active Parquet files from Cloudflare R2 (via Infisical) into data/blockchain/raw/
+infisical run --silent --projectId f22b47bc-a427-4ed1-9ed9-c93b5b04e6ea --env prod -- \
+  uv run --with deltalake --with boto3 --with pyarrow python3 scripts/fetch_blockchain.py \
+  --chain ethereum --block-ranges 3692,3693 --out-dir data/blockchain/raw
+
+# Convert to all 9 formats
+python3 bench.py prepare blockchain
+
+# Run all 20 Blockchain queries
+python3 bench.py run blockchain --warmup 1 --iterations 3
+```
+
+### 5. Re-print comparison table from saved results
 
 ```bash
 python3 bench.py report results/tpch-sf1

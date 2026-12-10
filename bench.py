@@ -9,18 +9,19 @@ Compares:
   - parquet-frse-hybrid (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FRSE on string/binary cols)
   - vortex             (Vortex v0.96)
   - vortex-frse        (Local Vortex fork with FRSE enabled in BtrBlocks)
-  - vortex-frse-forced (Local Vortex fork forcing FRSE on all string columns)
   - lance              (Lance v15.0)
 """
 
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import math
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -37,12 +38,10 @@ ALL_FORMATS = [
     "parquet-frse-hybrid",
     "vortex",
     "vortex-frse",
-    "vortex-frse-forced",
     "lance",
 ]
 
 PV_RUNNER_DIR = ROOT / "runners" / "df-parquet-vortex"
-VORTEX_FRSE_RUNNER_DIR = ROOT / "runners" / "df-vortex-frse"
 LANCE_RUNNER_DIR = ROOT / "runners" / "df-lance"
 
 CLICKBENCH_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
@@ -52,14 +51,77 @@ SEARCHBENCH_URL = "https://public-pme.s3.eu-west-3.amazonaws.com/text_bench/part
 def runner_bin(fmt: str, profile: str = "release") -> Path:
     if fmt == "lance":
         return LANCE_RUNNER_DIR / "target" / profile / "df-lance"
-    if fmt in ("vortex-frse", "vortex-frse-forced"):
-        return VORTEX_FRSE_RUNNER_DIR / "target" / profile / "df-vortex-frse"
     return PV_RUNNER_DIR / "target" / profile / "df-parquet-vortex"
 
 
-def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
-    print(f"+ {' '.join(cmd)}", file=sys.stderr)
-    subprocess.run(cmd, cwd=cwd, check=True)
+def log_status(msg: str) -> None:
+    ts = datetime.now().strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
+
+
+def fmt_duration(seconds: float) -> str:
+    s = int(seconds)
+    if s < 60:
+        return f"{seconds:.1f}s"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m}m{rem:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m{rem:02d}s"
+
+
+def dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    total = 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def run_cmd(
+    cmd: list[str],
+    cwd: Path | None = None,
+    label: str | None = None,
+    watch_dir: Path | None = None,
+    heartbeat_secs: float = 15.0,
+) -> float:
+    log_status(f"+ {' '.join(cmd)}")
+    t0 = time.monotonic()
+    if label is None:
+        subprocess.run(cmd, cwd=cwd, check=True)
+        return time.monotonic() - t0
+
+    proc = subprocess.Popen(cmd, cwd=cwd)
+    next_beat = t0 + heartbeat_secs
+    while True:
+        ret = proc.poll()
+        if ret is not None:
+            elapsed = time.monotonic() - t0
+            if ret != 0:
+                raise subprocess.CalledProcessError(ret, cmd)
+            if watch_dir is not None:
+                sz = dir_size_bytes(watch_dir)
+                log_status(f"[done] {label} finished in {fmt_duration(elapsed)} ({fmt_bytes(sz)})")
+            else:
+                log_status(f"[done] {label} finished in {fmt_duration(elapsed)}")
+            return elapsed
+        now = time.monotonic()
+        if now >= next_beat:
+            elapsed = now - t0
+            if watch_dir is not None:
+                sz = dir_size_bytes(watch_dir)
+                log_status(f"[progress] {label} still running (elapsed {fmt_duration(elapsed)}, output {fmt_bytes(sz)})")
+            else:
+                log_status(f"[progress] {label} still running (elapsed {fmt_duration(elapsed)})")
+            next_beat = now + heartbeat_secs
+        time.sleep(0.5)
 
 
 def parse_formats(raw: str) -> list[str]:
@@ -73,12 +135,16 @@ def parse_formats(raw: str) -> list[str]:
 def cmd_build(args: argparse.Namespace) -> None:
     fmts = parse_formats(args.formats)
     profile_flag = ["--release"] if args.profile == "release" else []
-    if any(f not in ("lance", "vortex-frse", "vortex-frse-forced") for f in fmts):
-        run_cmd(["cargo", "build", *profile_flag], cwd=PV_RUNNER_DIR)
-    if any(f in ("vortex-frse", "vortex-frse-forced") for f in fmts):
-        run_cmd(["cargo", "build", *profile_flag], cwd=VORTEX_FRSE_RUNNER_DIR)
+    targets: list[tuple[str, Path]] = []
+    if any(f != "lance" for f in fmts):
+        targets.append(("df-parquet-vortex", PV_RUNNER_DIR))
     if "lance" in fmts:
-        run_cmd(["cargo", "build", *profile_flag], cwd=LANCE_RUNNER_DIR)
+        targets.append(("df-lance", LANCE_RUNNER_DIR))
+    t_all = time.monotonic()
+    for idx, (name, cwd) in enumerate(targets, 1):
+        log_status(f"=== [{idx}/{len(targets)}] Building {name} ({args.profile}) ===")
+        run_cmd(["cargo", "build", *profile_flag], cwd=cwd, label=f"build {name}", heartbeat_secs=30.0)
+    log_status(f"=== Build complete ({len(targets)} runner(s) in {fmt_duration(time.monotonic() - t_all)}) ===")
 
 
 def dataset_tag(suite: str, sf: str, rows: int | None = None) -> str:
@@ -88,6 +154,8 @@ def dataset_tag(suite: str, sf: str, rows: int | None = None) -> str:
         n = rows or 100_000_000
         label = f"{n // 1_000_000}m" if n % 1_000_000 == 0 else str(n)
         return f"searchbench-{label}"
+    if suite == "blockchain":
+        return "blockchain"
     return "clickbench"
 
 
@@ -145,6 +213,32 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                 )
             src_path = hits
         binary_as_string = False
+    elif args.suite == "blockchain":
+        if args.source:
+            src_path = Path(args.source).resolve()
+        else:
+            expected = [raw_dir / f"{t}.parquet" for t in ("blocks", "transactions", "logs")]
+            if not all(p.exists() for p in expected) or args.force:
+                fetcher = ROOT / "scripts" / "fetch_blockchain.py"
+                run_cmd(
+                    [
+                        "uv",
+                        "run",
+                        "--with",
+                        "deltalake",
+                        "--with",
+                        "boto3",
+                        "--with",
+                        "pyarrow",
+                        "python3",
+                        str(fetcher),
+                        "--out-dir",
+                        str(raw_dir),
+                        *(["--force"] if args.force else []),
+                    ]
+                )
+            src_path = raw_dir
+        binary_as_string = False
     else:
         if args.source:
             src_path = Path(args.source).resolve()
@@ -156,15 +250,17 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             src_path = hits
         binary_as_string = True
 
-    for fmt in fmts:
+    t_all = time.monotonic()
+    for idx, fmt in enumerate(fmts, 1):
         out_dir = base / fmt
         if out_dir.exists() and not args.force:
-            print(f"[skip] {out_dir} already exists (use --force to reconvert)", file=sys.stderr)
+            log_status(f"[{idx}/{len(fmts)}] [skip] {out_dir} already exists (use --force to reconvert)")
             continue
         bin_path = runner_bin(fmt, args.profile)
         if not bin_path.exists():
             raise SystemExit(f"Runner binary not found: {bin_path}. Run `python3 bench.py build` first.")
 
+        log_status(f"=== [{idx}/{len(fmts)}] Preparing {tag} / {fmt} ===")
         report_file = base / f"convert-{fmt}.json"
         if fmt == "lance":
             cmd = [
@@ -192,7 +288,8 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             ]
         if binary_as_string:
             cmd.append("--binary-as-string")
-        run_cmd(cmd)
+        run_cmd(cmd, label=f"prepare {tag}/{fmt}", watch_dir=out_dir)
+    log_status(f"=== Prepare {tag} complete in {fmt_duration(time.monotonic() - t_all)} ===")
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -203,7 +300,8 @@ def cmd_run(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     queries_dir = QUERIES_DIR / args.suite
 
-    for fmt in fmts:
+    t_all = time.monotonic()
+    for idx, fmt in enumerate(fmts, 1):
         data_dir = base / fmt
         if not data_dir.exists():
             raise SystemExit(
@@ -213,6 +311,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         if not bin_path.exists():
             raise SystemExit(f"Runner binary not found: {bin_path}. Run `python3 bench.py build` first.")
 
+        log_status(f"=== [{idx}/{len(fmts)}] Benchmarking {tag} / {fmt} (warmup={args.warmup}, iters={args.iterations}) ===")
         out_json = out_dir / f"{fmt}.json"
         if fmt == "lance":
             cmd = [
@@ -254,8 +353,9 @@ def cmd_run(args: argparse.Namespace) -> None:
             cmd.extend(["--queries", args.queries])
         if args.partitions:
             cmd.extend(["--partitions", str(args.partitions)])
-        run_cmd(cmd)
+        run_cmd(cmd, label=f"bench {tag}/{fmt}")
 
+    log_status(f"=== Benchmark {tag} complete ({len(fmts)} format(s) in {fmt_duration(time.monotonic() - t_all)}) ===")
     print_report(out_dir, fmts)
 
 
@@ -366,7 +466,7 @@ def main() -> None:
     p_build.set_defaults(func=cmd_build)
 
     p_prep = sub.add_parser("prepare", help="Generate/download dataset and convert to formats")
-    p_prep.add_argument("suite", choices=["tpch", "clickbench", "searchbench"])
+    p_prep.add_argument("suite", choices=["tpch", "clickbench", "searchbench", "blockchain"])
     p_prep.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
     p_prep.add_argument("--rows", type=int, default=100_000_000, help="SearchBench row count (default: 100000000)")
     p_prep.add_argument("--source", help="Existing hits.parquet path (skips download)")
@@ -376,7 +476,7 @@ def main() -> None:
     p_prep.set_defaults(func=cmd_prepare)
 
     p_run = sub.add_parser("run", help="Run benchmark queries across formats")
-    p_run.add_argument("suite", choices=["tpch", "clickbench", "searchbench"])
+    p_run.add_argument("suite", choices=["tpch", "clickbench", "searchbench", "blockchain"])
     p_run.add_argument("--sf", default="1", help="TPC-H scale factor (default: 1)")
     p_run.add_argument("--rows", type=int, default=100_000_000, help="SearchBench row count (default: 100000000)")
     p_run.add_argument("--formats", default=",".join(ALL_FORMATS))
