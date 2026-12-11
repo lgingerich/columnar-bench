@@ -1112,7 +1112,11 @@ async fn run_inspect(data_dir: &Path, all_columns: bool, as_json: bool) -> Resul
         let mut col_reports = Vec::with_capacity(by_col.len());
         for (col, (dtype, is_str, encs)) in by_col {
             let total_bytes: u64 = encs.values().map(|s| s.bytes).sum();
-            let total_rows: u64 = encs.values().map(|s| s.rows).sum();
+            let total_rows: u64 = encs
+                .iter()
+                .filter(|(enc, _)| !enc.contains("dict_layout[values]"))
+                .map(|(_, s)| s.rows)
+                .sum();
             col_reports.push(ColumnEncodingReport {
                 column: col,
                 dtype,
