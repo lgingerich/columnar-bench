@@ -39,3 +39,7 @@ parquet = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c877
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[profile.profiling]
+inherits = "release"
+debug = true

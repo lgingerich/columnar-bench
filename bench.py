@@ -139,7 +139,12 @@ def parse_formats(raw: str) -> list[str]:
 
 def cmd_build(args: argparse.Namespace) -> None:
     fmts = parse_formats(args.formats)
-    profile_flag = ["--release"] if args.profile == "release" else []
+    if args.profile == "release":
+        profile_flag = ["--release"]
+    elif args.profile == "profiling":
+        profile_flag = ["--profile", "profiling"]
+    else:
+        profile_flag = []
     targets: list[tuple[str, Path]] = []
     if any(f != "lance" for f in fmts):
         targets.append(("df-parquet-vortex", PV_RUNNER_DIR))
@@ -494,13 +499,39 @@ def cmd_report(args: argparse.Namespace) -> None:
     print_report(Path(args.results_dir), fmts)
 
 
+def cmd_inspect(args: argparse.Namespace) -> None:
+    fmts = parse_formats(args.formats)
+    vortex_fmts = [f for f in fmts if f in ("vortex", "vortex-frse")]
+    if not vortex_fmts:
+        raise SystemExit("inspect only supports Vortex formats (vortex, vortex-frse)")
+    tag = dataset_tag(args.suite, args.sf, getattr(args, "rows", None))
+    base = DATA_DIR / tag
+    bin_path = runner_bin("vortex-frse", args.profile)
+    if not bin_path.exists():
+        raise SystemExit(f"Runner binary not found: {bin_path}. Run `python3 bench.py build` first.")
+    for fmt in vortex_fmts:
+        data_dir = base / fmt
+        if not data_dir.exists():
+            raise SystemExit(
+                f"Prepared data missing for {fmt}: {data_dir}. Run `python3 bench.py prepare {args.suite}` first."
+            )
+        cmd = [str(bin_path), "inspect", "--data-dir", str(data_dir)]
+        if args.all_columns:
+            cmd.append("--all-columns")
+        if args.json:
+            cmd.append("--json")
+        subprocess.run(cmd, check=True)
+        if len(vortex_fmts) > 1 and not args.json:
+            print()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Columnar format benchmark harness (DataFusion)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_build = sub.add_parser("build", help="Compile Rust benchmark runners")
     p_build.add_argument("--formats", default=",".join(ALL_FORMATS))
-    p_build.add_argument("--profile", choices=["release", "debug"], default="release")
+    p_build.add_argument("--profile", choices=["release", "profiling", "debug"], default="release")
     p_build.set_defaults(func=cmd_build)
 
     p_prep = sub.add_parser("prepare", help="Generate/download dataset and convert to formats")
@@ -529,7 +560,7 @@ def main() -> None:
     p_run.add_argument("--warmup", type=int, default=1)
     p_run.add_argument("--iterations", type=int, default=3)
     p_run.add_argument("--partitions", type=int)
-    p_run.add_argument("--profile", choices=["release", "debug"], default="release")
+    p_run.add_argument("--profile", choices=["release", "profiling", "debug"], default="release")
     p_run.add_argument("--results-dir")
     p_run.set_defaults(func=cmd_run)
 
@@ -537,6 +568,16 @@ def main() -> None:
     p_rep.add_argument("results_dir")
     p_rep.add_argument("--formats")
     p_rep.set_defaults(func=cmd_report)
+
+    p_insp = sub.add_parser("inspect", help="Inspect BtrBlocks encodings in Vortex datasets")
+    p_insp.add_argument("suite", choices=["tpch", "clickbench", "searchbench", "blockchain"])
+    p_insp.add_argument("--sf", default="10", help="TPC-H scale factor (default: 10)")
+    p_insp.add_argument("--rows", type=int, default=100_000_000, help="SearchBench row count (default: 100000000)")
+    p_insp.add_argument("--formats", default="vortex-frse", help="Comma-separated Vortex formats (default: vortex-frse)")
+    p_insp.add_argument("--all-columns", action="store_true", help="Include non-string/binary columns")
+    p_insp.add_argument("--json", action="store_true", help="Emit JSON")
+    p_insp.add_argument("--profile", choices=["release", "profiling", "debug"], default="release")
+    p_insp.set_defaults(func=cmd_inspect)
 
     args = parser.parse_args()
     args.func(args)
