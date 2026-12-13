@@ -90,41 +90,44 @@ def main():
     args = ap.parse_args()
 
     src = open_source(args.source)
-    pf = pq.ParquetFile(src)
-
-    if args.count:
-        print(pf.metadata.num_rows)
-        return
-
-    if args.rows is None or not args.out:
-        ap.error("--rows and --out are required unless --count is given")
-
-    total = pf.metadata.num_rows
-    if args.rows <= 0:
-        sys.exit(f"--rows must be positive, got {args.rows}")
-    if args.rows > total:
-        sys.exit(f"requested {args.rows} rows but source has only {total}")
-
-    writer = None
-    written = 0
     try:
-        for rg in range(pf.num_row_groups):
-            tbl = pf.read_row_group(rg)
-            if written + tbl.num_rows > args.rows:
-                tbl = tbl.slice(0, args.rows - written)
-            if writer is None:
-                writer = pq.ParquetWriter(args.out, tbl.schema)
-            writer.write_table(tbl)
-            written += tbl.num_rows
-            if written >= args.rows:
-                break
-    finally:
-        if writer is not None:
-            writer.close()
+        pf = pq.ParquetFile(src)
 
-    fetched = getattr(src, "bytes_read", None)
-    note = f", fetched {fetched/1e6:.0f} MB" if fetched is not None else ""
-    print(f"wrote {written} rows -> {args.out}{note}", file=sys.stderr)
+        if args.count:
+            print(pf.metadata.num_rows)
+            return
+
+        if args.rows is None or not args.out:
+            ap.error("--rows and --out are required unless --count is given")
+
+        total = pf.metadata.num_rows
+        if args.rows <= 0:
+            sys.exit(f"--rows must be positive, got {args.rows}")
+        if args.rows > total:
+            sys.exit(f"requested {args.rows} rows but source has only {total}")
+
+        writer = None
+        written = 0
+        try:
+            for rg in range(pf.num_row_groups):
+                tbl = pf.read_row_group(rg)
+                if written + tbl.num_rows > args.rows:
+                    tbl = tbl.slice(0, args.rows - written)
+                if writer is None:
+                    writer = pq.ParquetWriter(args.out, tbl.schema)
+                writer.write_table(tbl)
+                written += tbl.num_rows
+                if written >= args.rows:
+                    break
+        finally:
+            if writer is not None:
+                writer.close()
+
+        fetched = getattr(src, "bytes_read", None)
+        note = f", fetched {fetched/1e6:.0f} MB" if fetched is not None else ""
+        print(f"wrote {written} rows -> {args.out}{note}", file=sys.stderr)
+    finally:
+        src.close()
 
 
 if __name__ == "__main__":
