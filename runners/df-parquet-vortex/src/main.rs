@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,11 @@ use anyhow::{Context, Result, bail};
 use arrow::array::{ArrayRef, RecordBatch};
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use bench_common::{
+    BenchReport, CommonBenchArgs, ConvertReport, FileStat, HITS_VIEW_DDL,
+    HITS_VIEW_PASSTHROUGH_DDL, Suite, collect_parquet_files, dir_size_bytes, run_query_suite,
+    write_json_or_stdout,
+};
 use clap::{Parser, Subcommand, ValueEnum};
 use datafusion::common::GetExt;
 use datafusion::datasource::provider::DefaultTableFactory;
@@ -60,30 +66,15 @@ enum Commands {
         #[arg(long)]
         report: Option<PathBuf>,
     },
-    /// Run TPC-H or ClickBench SQL queries using DataFusion
+    /// Run benchmark SQL queries using DataFusion
     Bench {
         #[arg(long, value_enum)]
-        suite: Suite,
-        #[arg(long, value_enum)]
         format: Format,
-        #[arg(long)]
-        data_dir: PathBuf,
-        #[arg(long)]
-        queries_dir: PathBuf,
-        /// Comma-separated query numbers (e.g. 1,6,14). Defaults to all queries in queries_dir.
-        #[arg(long)]
-        queries: Option<String>,
-        #[arg(long, default_value_t = 1)]
-        warmup: usize,
-        #[arg(long, default_value_t = 3)]
-        iterations: usize,
-        #[arg(long)]
-        partitions: Option<usize>,
         /// Enable Parquet filter pushdown & reordering (default: true)
         #[arg(long, default_value_t = true)]
         pushdown: bool,
-        #[arg(long)]
-        output: Option<PathBuf>,
+        #[command(flatten)]
+        common: CommonBenchArgs,
     },
     /// Inspect encodings chosen by BtrBlocks inside Vortex file(s)
     Inspect {
@@ -134,58 +125,6 @@ impl Format {
     }
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum Suite {
-    Tpch,
-    Clickbench,
-    Searchbench,
-    Blockchain,
-}
-
-#[derive(Serialize)]
-struct ConvertReport {
-    format: String,
-    input_bytes: u64,
-    output_bytes: u64,
-    conversion_secs: f64,
-    files: Vec<FileStat>,
-}
-
-#[derive(Serialize)]
-struct FileStat {
-    name: String,
-    input_bytes: u64,
-    output_bytes: u64,
-}
-
-#[derive(Serialize)]
-struct BenchReport {
-    suite: Suite,
-    format: String,
-    engine: String,
-    warmup: usize,
-    iterations: usize,
-    data_bytes: u64,
-    queries: Vec<QueryReport>,
-}
-
-#[derive(Serialize)]
-struct QueryReport {
-    query: usize,
-    times_ms: Vec<f64>,
-    median_ms: Option<f64>,
-    min_ms: Option<f64>,
-    mean_ms: Option<f64>,
-    row_count: Option<usize>,
-    error: Option<String>,
-}
-
-const HITS_VIEW_DDL: &str = r#"CREATE VIEW hits AS
-SELECT * EXCEPT ("EventDate"),
-       CAST(CAST("EventDate" AS INTEGER) AS DATE) AS "EventDate"
-FROM hits_raw"#;
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -198,31 +137,10 @@ async fn main() -> Result<()> {
             report,
         } => run_convert(&input, &output, format, binary_as_string, report.as_deref()).await,
         Commands::Bench {
-            suite,
             format,
-            data_dir,
-            queries_dir,
-            queries,
-            warmup,
-            iterations,
-            partitions,
             pushdown,
-            output,
-        } => {
-            run_bench(
-                suite,
-                format,
-                &data_dir,
-                &queries_dir,
-                queries.as_deref(),
-                warmup,
-                iterations,
-                partitions,
-                pushdown,
-                output.as_deref(),
-            )
-            .await
-        }
+            common,
+        } => run_bench(format, pushdown, common).await,
         Commands::Inspect {
             data_dir,
             all_columns,
@@ -323,35 +241,6 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
         Format::Vortex | Format::VortexFrse => unreachable!(),
     }
     builder.build()
-}
-
-fn collect_parquet_files(input: &Path) -> Result<Vec<PathBuf>> {
-    if input.is_file() {
-        return Ok(vec![input.to_path_buf()]);
-    }
-    let mut files = Vec::new();
-    for entry in fs::read_dir(input).with_context(|| format!("reading {}", input.display()))? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("parquet") {
-            files.push(path);
-        } else if path.is_dir() {
-            // Support subdirectory-per-table layout (e.g. hits_partitioned/)
-            for sub in fs::read_dir(&path)? {
-                let sub_path = sub?.path();
-                if sub_path.is_file()
-                    && sub_path.extension().and_then(|e| e.to_str()) == Some("parquet")
-                {
-                    files.push(sub_path);
-                }
-            }
-        }
-    }
-    files.sort();
-    if files.is_empty() {
-        bail!("no .parquet files found under {}", input.display());
-    }
-    Ok(files)
 }
 
 async fn convert_one_file(
@@ -471,32 +360,7 @@ async fn run_convert(
         conversion_secs: start.elapsed().as_secs_f64(),
         files: stats,
     };
-    let json = serde_json::to_string_pretty(&report)?;
-    if let Some(p) = report_path {
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(p, &json)?;
-    } else {
-        println!("{json}");
-    }
-    Ok(())
-}
-
-fn dir_size_bytes(path: &Path) -> Result<u64> {
-    if path.is_file() {
-        return Ok(fs::metadata(path)?.len());
-    }
-    let mut total = 0u64;
-    for entry in fs::read_dir(path)? {
-        let p = entry?.path();
-        if p.is_dir() {
-            total += dir_size_bytes(&p)?;
-        } else {
-            total += fs::metadata(&p)?.len();
-        }
-    }
-    Ok(total)
+    write_json_or_stdout(&report, report_path)
 }
 
 async fn register_table_for_format(
@@ -523,65 +387,9 @@ async fn register_table_for_format(
     Ok(())
 }
 
-fn discover_queries(queries_dir: &Path, filter: Option<&str>) -> Result<Vec<(usize, PathBuf)>> {
-    if let Some(csv) = filter {
-        let mut out = Vec::new();
-        for tok in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let q: usize = tok.parse().with_context(|| format!("invalid query id {tok}"))?;
-            let path = queries_dir.join(format!("q{q}.sql"));
-            if !path.exists() {
-                bail!("query file not found: {}", path.display());
-            }
-            out.push((q, path));
-        }
-        return Ok(out);
-    }
-
-    let mut out = Vec::new();
-    for entry in fs::read_dir(queries_dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("sql") {
-            continue;
-        }
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            && let Some(num_str) = stem.strip_prefix('q')
-            && let Ok(num) = num_str.parse::<usize>()
-        {
-            out.push((num, path));
-        }
-    }
-    out.sort_by_key(|(n, _)| *n);
-    Ok(out)
-}
-
-fn split_sql_statements(sql: &str) -> Vec<String> {
-    let stripped = sql
-        .lines()
-        .map(|l| l.split("--").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    stripped
-        .split(';')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_bench(
-    suite: Suite,
-    format: Format,
-    data_dir: &Path,
-    queries_dir: &Path,
-    queries_filter: Option<&str>,
-    warmup: usize,
-    iterations: usize,
-    partitions: Option<usize>,
-    pushdown: bool,
-    output_path: Option<&Path>,
-) -> Result<()> {
+async fn run_bench(format: Format, pushdown: bool, args: CommonBenchArgs) -> Result<()> {
     let mut config = SessionConfig::new();
-    if let Some(p) = partitions {
+    if let Some(p) = args.partitions {
         config = config.with_target_partitions(p);
     }
     {
@@ -606,10 +414,10 @@ async fn run_bench(
     }
     let ctx = SessionContext::new_with_state(state_builder.build());
 
-    match suite {
+    match args.suite {
         Suite::Tpch | Suite::Blockchain => {
             let ext = format.file_ext();
-            for entry in fs::read_dir(data_dir)? {
+            for entry in fs::read_dir(&args.data_dir)? {
                 let path = entry?.path();
                 if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
                     let name = path
@@ -628,134 +436,66 @@ async fn run_bench(
         }
         Suite::Clickbench => {
             let ext = format.file_ext();
-            let single = data_dir.join(format!("hits.{ext}"));
+            let single = args.data_dir.join(format!("hits.{ext}"));
             let target = if single.exists() {
                 single
             } else {
-                data_dir.to_path_buf()
+                args.data_dir.clone()
             };
             register_table_for_format(&ctx, "hits_raw", &target, format).await?;
             let schema = ctx.table("hits_raw").await?.schema().clone();
             let needs_date_cast = schema
                 .field_with_unqualified_name("EventDate")
-                .map(|f| matches!(f.data_type(), DataType::UInt16 | DataType::Int16 | DataType::Int32))
+                .map(|f| {
+                    matches!(
+                        f.data_type(),
+                        DataType::UInt16 | DataType::Int16 | DataType::Int32
+                    )
+                })
                 .unwrap_or(false);
-            if needs_date_cast {
-                ctx.sql(HITS_VIEW_DDL).await?.collect().await?;
+            let ddl = if needs_date_cast {
+                HITS_VIEW_DDL
             } else {
-                ctx.sql("CREATE VIEW hits AS SELECT * FROM hits_raw")
-                    .await?
-                    .collect()
-                    .await?;
-            }
+                HITS_VIEW_PASSTHROUGH_DDL
+            };
+            ctx.sql(ddl).await?.collect().await?;
         }
         Suite::Searchbench => {
             let ext = format.file_ext();
-            let single = data_dir.join(format!("hits.{ext}"));
+            let single = args.data_dir.join(format!("hits.{ext}"));
             let target = if single.exists() {
                 single
             } else {
-                data_dir.to_path_buf()
+                args.data_dir.clone()
             };
             register_table_for_format(&ctx, "hits", &target, format).await?;
         }
     }
 
-    let queries = discover_queries(queries_dir, queries_filter)?;
-    let mut results = Vec::with_capacity(queries.len());
-
-    for (qnum, qpath) in queries {
-        let raw_sql = fs::read_to_string(&qpath)?;
-        let stmts = split_sql_statements(&raw_sql);
-        let mut times_ms = Vec::with_capacity(iterations);
-        let mut row_count = None;
-        let mut err_msg = None;
-
-        for run_idx in 0..(warmup + iterations) {
-            let t0 = Instant::now();
-            let mut last_rows = 0usize;
-            let mut run_err = None;
-            for stmt in &stmts {
-                match ctx.sql(stmt).await {
-                    Ok(df) => match df.collect().await {
-                        Ok(batches) => {
-                            last_rows = batches.iter().map(RecordBatch::num_rows).sum();
-                        }
-                        Err(e) => {
-                            run_err = Some(e.to_string());
-                            break;
-                        }
-                    },
-                    Err(e) => {
-                        run_err = Some(e.to_string());
-                        break;
-                    }
-                }
-            }
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if let Some(e) = run_err {
-                err_msg = Some(e);
-                break;
-            }
-            if run_idx >= warmup {
-                times_ms.push(elapsed_ms);
-                row_count = Some(last_rows);
-            }
-        }
-
-        let (median_ms, min_ms, mean_ms) = if !times_ms.is_empty() {
-            let mut sorted = times_ms.clone();
-            sorted.sort_by(|a, b| a.total_cmp(b));
-            let med = sorted[sorted.len() / 2];
-            let min = sorted[0];
-            let mean = times_ms.iter().sum::<f64>() / times_ms.len() as f64;
-            (Some(med), Some(min), Some(mean))
-        } else {
-            (None, None, None)
-        };
-
-        if let Some(ref e) = err_msg {
-            eprintln!("[{}:q{qnum}] ERROR: {e}", format.as_str());
-        } else {
-            eprintln!(
-                "[{}:q{qnum}] median={:.2}ms min={:.2}ms rows={}",
-                format.as_str(),
-                median_ms.unwrap_or(0.0),
-                min_ms.unwrap_or(0.0),
-                row_count.unwrap_or(0)
-            );
-        }
-
-        results.push(QueryReport {
-            query: qnum,
-            times_ms,
-            median_ms,
-            min_ms,
-            mean_ms,
-            row_count,
-            error: err_msg,
-        });
-    }
+    let results = run_query_suite(
+        format.as_str(),
+        &args.queries_dir,
+        args.queries.as_deref(),
+        args.warmup,
+        args.iterations,
+        async |stmt| {
+            let df = ctx.sql(stmt).await.map_err(|e| e.to_string())?;
+            let batches = df.collect().await.map_err(|e| e.to_string())?;
+            Ok(batches.iter().map(RecordBatch::num_rows).sum())
+        },
+    )
+    .await?;
 
     let report = BenchReport {
-        suite,
+        suite: args.suite,
         format: format.as_str().to_string(),
         engine: "datafusion-56".to_string(),
-        warmup,
-        iterations,
-        data_bytes: dir_size_bytes(data_dir)?,
+        warmup: args.warmup,
+        iterations: args.iterations,
+        data_bytes: dir_size_bytes(&args.data_dir)?,
         queries: results,
     };
-    let json = serde_json::to_string_pretty(&report)?;
-    if let Some(p) = output_path {
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(p, &json)?;
-    } else {
-        println!("{json}");
-    }
-    Ok(())
+    write_json_or_stdout(&report, args.output.as_deref())
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -870,10 +610,7 @@ fn walk_layout_for_chunks(
             return Ok(());
         }
         let seg_id = flat.segment_id();
-        let seg_bytes = segment_lengths
-            .get(*seg_id as usize)
-            .copied()
-            .unwrap_or(0);
+        let seg_bytes = segment_lengths.get(*seg_id as usize).copied().unwrap_or(0);
         let col_name = if col_path.is_empty() {
             "<root>".to_string()
         } else {
@@ -1127,7 +864,7 @@ async fn run_inspect(data_dir: &Path, all_columns: bool, as_json: bool) -> Resul
             });
         }
         // Sort columns by total_bytes descending so largest columns appear first
-        col_reports.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+        col_reports.sort_by_key(|a| Reverse(a.total_bytes));
 
         table_reports.push(TableEncodingReport {
             table: table_name.clone(),
@@ -1174,7 +911,7 @@ async fn run_inspect(data_dir: &Path, all_columns: bool, as_json: bool) -> Resul
         println!("{}", "-".repeat(96));
         for col in &t.columns {
             let mut encs: Vec<(&String, &EncodingStats)> = col.encodings.iter().collect();
-            encs.sort_by(|a, b| b.1.bytes.cmp(&a.1.bytes));
+            encs.sort_by_key(|a| Reverse(a.1.bytes));
             let enc_summary: Vec<String> = encs
                 .into_iter()
                 .map(|(name, st)| {
@@ -1205,7 +942,7 @@ async fn run_inspect(data_dir: &Path, all_columns: bool, as_json: bool) -> Resul
     );
     println!("{}", "-".repeat(80));
     let mut sorted_summary: Vec<(&String, &EncodingStats)> = global_summary.iter().collect();
-    sorted_summary.sort_by(|a, b| b.1.bytes.cmp(&a.1.bytes));
+    sorted_summary.sort_by_key(|a| Reverse(a.1.bytes));
     for (enc, st) in sorted_summary {
         let bpct = if grand_bytes > 0 {
             (st.bytes as f64 / grand_bytes as f64) * 100.0
