@@ -1,5 +1,5 @@
 [package]
-name = "df-parquet-vortex"
+name = "df-parquet"
 version = "0.1.0"
 edition = "2024"
 
@@ -9,15 +9,8 @@ arrow = { version = "60.2.0", features = ["chrono-tz"] }
 bench-common = { path = "../bench-common" }
 clap = { version = "4", features = ["derive"] }
 datafusion = "56.0"
-futures = "0.3"
 parquet = { version = "60.2.0", features = ["arrow", "zstd", "snap"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-vortex = { path = "/Users/lgingerich/Documents/Code/vortex/vortex", features = ["tokio", "files", "object_store"] }
-vortex-arrow = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-arrow" }
-vortex-btrblocks = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-btrblocks" }
-vortex-datafusion = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-datafusion" }
 
 [patch.crates-io]
 arrow = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow" }

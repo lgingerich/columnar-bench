@@ -45,7 +45,8 @@ ALL_FORMATS = [
     "lance",
 ]
 
-PV_RUNNER_DIR = ROOT / "runners" / "df-parquet-vortex"
+PARQUET_RUNNER_DIR = ROOT / "runners" / "df-parquet"
+VORTEX_RUNNER_DIR = ROOT / "runners" / "df-vortex"
 LANCE_RUNNER_DIR = ROOT / "runners" / "df-lance"
 
 CLICKBENCH_URL = "https://datasets.clickhouse.com/hits_compatible/hits.parquet"
@@ -98,7 +99,9 @@ def dir_size_bytes(path: Path) -> int:
 def runner_bin(fmt: str, profile: str = "release") -> Path:
     if fmt == "lance":
         return LANCE_RUNNER_DIR / "target" / profile / "df-lance"
-    return PV_RUNNER_DIR / "target" / profile / "df-parquet-vortex"
+    if fmt in ("vortex", "vortex-frse"):
+        return VORTEX_RUNNER_DIR / "target" / profile / "df-vortex"
+    return PARQUET_RUNNER_DIR / "target" / profile / "df-parquet"
 
 
 def ensure_runner_bin(fmt: str, profile: str = "release") -> Path:
@@ -181,8 +184,10 @@ def cmd_build(args: argparse.Namespace) -> None:
         profile_flag = []
 
     targets: list[tuple[str, Path]] = []
-    if any(f != "lance" for f in fmts):
-        targets.append(("df-parquet-vortex", PV_RUNNER_DIR))
+    if any(f.startswith("parquet-") for f in fmts):
+        targets.append(("df-parquet", PARQUET_RUNNER_DIR))
+    if any(f in ("vortex", "vortex-frse") for f in fmts):
+        targets.append(("df-vortex", VORTEX_RUNNER_DIR))
     if "lance" in fmts:
         targets.append(("df-lance", LANCE_RUNNER_DIR))
 

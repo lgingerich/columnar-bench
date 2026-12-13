@@ -8,11 +8,7 @@ use arrow::array::{ArrayRef, RecordBatch};
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use bench_common::{ConvertReport, FileStat, collect_parquet_files, write_json_or_stdout};
-use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::basic::{Compression, Encoding, ZstdLevel};
-use parquet::file::properties::WriterProperties;
-use parquet::schema::types::ColumnPath;
 use vortex::VortexSessionDefault;
 use vortex::array::stream::ArrayStreamAdapter;
 use vortex::error::VortexError;
@@ -23,18 +19,6 @@ use vortex_btrblocks::schemes::string as btr_string;
 use vortex_btrblocks::{BtrBlocksCompressorBuilder, SchemeExt};
 
 use crate::Format;
-
-fn is_string_or_binary(dt: &DataType) -> bool {
-    matches!(
-        dt,
-        DataType::Utf8
-            | DataType::LargeUtf8
-            | DataType::Utf8View
-            | DataType::Binary
-            | DataType::LargeBinary
-            | DataType::BinaryView
-    )
-}
 
 fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     if !binary_as_string {
@@ -73,31 +57,6 @@ fn transform_batch(
     Ok(RecordBatch::try_new(target_schema.clone(), cols)?)
 }
 
-fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
-    let (default_compression, frse_strings, frse_uncompressed) = match format {
-        Format::ParquetZstd => (Compression::ZSTD(ZstdLevel::default()), false, false),
-        Format::ParquetFrse => (Compression::UNCOMPRESSED, true, false),
-        Format::ParquetFrseZstd => (Compression::ZSTD(ZstdLevel::default()), true, false),
-        Format::ParquetFrseHybrid => (Compression::ZSTD(ZstdLevel::default()), true, true),
-        Format::Vortex | Format::VortexFrse => unreachable!(),
-    };
-    let mut builder = WriterProperties::builder().set_compression(default_compression);
-    if frse_strings {
-        for field in schema.fields() {
-            if is_string_or_binary(field.data_type()) {
-                let col = ColumnPath::from(field.name().as_str());
-                builder = builder
-                    .set_column_dictionary_enabled(col.clone(), false)
-                    .set_column_encoding(col.clone(), Encoding::FRSE);
-                if frse_uncompressed {
-                    builder = builder.set_column_compression(col, Compression::UNCOMPRESSED);
-                }
-            }
-        }
-    }
-    builder.build()
-}
-
 async fn convert_one_file(
     src: &Path,
     dst: &Path,
@@ -113,55 +72,43 @@ async fn convert_one_file(
     let target_schema = transform_schema(builder.schema(), binary_as_string);
     let reader = builder.with_batch_size(65_536).build()?;
 
-    if format.is_vortex() {
-        let session = VortexSession::default();
-        let dtype = session
-            .arrow()
-            .from_arrow_schema(&target_schema)
-            .map_err(|e| anyhow::anyhow!("vortex schema error: {e}"))?;
-        let session_iter = session.clone();
-        let schema_iter = target_schema.clone();
-        let stream = ArrayStreamAdapter::new(
-            dtype,
-            futures::stream::iter(reader.map(move |batch_res| {
-                let batch = batch_res.map_err(|e| VortexError::from(std::io::Error::other(e)))?;
-                let batch = transform_batch(batch, &schema_iter, binary_as_string)
-                    .map_err(|e| VortexError::from(std::io::Error::other(e)))?;
-                session_iter
-                    .arrow()
-                    .from_arrow_record_batch(batch, &schema_iter)
-            })),
-        );
-        let mut out_file = tokio::fs::File::create(dst).await?;
-        let mut write_opts = session.write_options();
-        match format {
-            Format::Vortex => {
-                let plain_btr = BtrBlocksCompressorBuilder::from_session(&session)
-                    .exclude_schemes([btr_string::FrseScheme::DEFAULT.id()]);
-                let plain_strategy = WriteStrategyBuilder::from_session(&session)
-                    .with_btrblocks_builder(plain_btr)
-                    .build();
-                write_opts = write_opts.with_strategy(plain_strategy);
-            }
-            Format::VortexFrse => {
-                // Default session strategy has FRSE enabled alongside native BtrBlocks schemes.
-            }
-            _ => unreachable!(),
+    let session = VortexSession::default();
+    let dtype = session
+        .arrow()
+        .from_arrow_schema(&target_schema)
+        .map_err(|e| anyhow::anyhow!("vortex schema error: {e}"))?;
+    let session_iter = session.clone();
+    let schema_iter = target_schema.clone();
+    let stream = ArrayStreamAdapter::new(
+        dtype,
+        futures::stream::iter(reader.map(move |batch_res| {
+            let batch = batch_res.map_err(|e| VortexError::from(std::io::Error::other(e)))?;
+            let batch = transform_batch(batch, &schema_iter, binary_as_string)
+                .map_err(|e| VortexError::from(std::io::Error::other(e)))?;
+            session_iter
+                .arrow()
+                .from_arrow_record_batch(batch, &schema_iter)
+        })),
+    );
+    let mut out_file = tokio::fs::File::create(dst).await?;
+    let mut write_opts = session.write_options();
+    match format {
+        Format::Vortex => {
+            let plain_btr = BtrBlocksCompressorBuilder::from_session(&session)
+                .exclude_schemes([btr_string::FrseScheme::DEFAULT.id()]);
+            let plain_strategy = WriteStrategyBuilder::from_session(&session)
+                .with_btrblocks_builder(plain_btr)
+                .build();
+            write_opts = write_opts.with_strategy(plain_strategy);
         }
-        write_opts
-            .write(&mut out_file, stream)
-            .await
-            .map_err(|e| anyhow::anyhow!("vortex write error: {e}"))?;
-    } else {
-        let props = build_parquet_props(format, &target_schema);
-        let out_file = File::create(dst)?;
-        let mut writer = ArrowWriter::try_new(out_file, target_schema.clone(), Some(props))?;
-        for batch in reader {
-            let batch = transform_batch(batch?, &target_schema, binary_as_string)?;
-            writer.write(&batch)?;
+        Format::VortexFrse => {
+            // Default session strategy has FRSE enabled alongside native BtrBlocks schemes.
         }
-        writer.close()?;
     }
+    write_opts
+        .write(&mut out_file, stream)
+        .await
+        .map_err(|e| anyhow::anyhow!("vortex write error: {e}"))?;
 
     Ok(())
 }
@@ -187,7 +134,7 @@ pub(crate) async fn run(
             Path::new(src.file_name().unwrap())
         };
         let mut dst = output.join(rel);
-        dst.set_extension(format.file_ext());
+        dst.set_extension("vortex");
 
         eprintln!(
             "[convert:{}] {} -> {}",

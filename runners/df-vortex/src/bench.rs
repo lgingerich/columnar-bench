@@ -12,37 +12,22 @@ use bench_common::{
 use datafusion::common::GetExt;
 use datafusion::datasource::provider::DefaultTableFactory;
 use datafusion::execution::SessionStateBuilder;
-use datafusion::prelude::{ParquetReadOptions, SessionConfig, SessionContext};
+use datafusion::prelude::{SessionConfig, SessionContext};
 use vortex_datafusion::{VortexFormatFactory, VortexTableOptions};
 
 use crate::Format;
 
-async fn register_table_for_format(
-    ctx: &SessionContext,
-    table_name: &str,
-    path: &Path,
-    format: Format,
-) -> Result<()> {
+async fn register_vortex(ctx: &SessionContext, table_name: &str, path: &Path) -> Result<()> {
     let abs = fs::canonicalize(path)?;
-    if format.is_vortex() {
-        let location = abs.to_string_lossy();
-        let sql = format!(
-            "CREATE EXTERNAL TABLE \"{table_name}\" STORED AS VORTEX LOCATION '{location}'"
-        );
-        ctx.sql(&sql).await?.collect().await?;
-    } else {
-        ctx.register_parquet(
-            table_name,
-            abs.to_string_lossy().as_ref(),
-            ParquetReadOptions::default(),
-        )
-        .await?;
-    }
+    let location = abs.to_string_lossy();
+    let sql =
+        format!("CREATE EXTERNAL TABLE \"{table_name}\" STORED AS VORTEX LOCATION '{location}'");
+    ctx.sql(&sql).await?.collect().await?;
     Ok(())
 }
 
-fn resolve_hits_target(data_dir: &Path, format: Format) -> PathBuf {
-    let single = data_dir.join(format!("hits.{}", format.file_ext()));
+fn resolve_hits_target(data_dir: &Path) -> PathBuf {
+    let single = data_dir.join("hits.vortex");
     if single.exists() {
         single
     } else {
@@ -50,16 +35,10 @@ fn resolve_hits_target(data_dir: &Path, format: Format) -> PathBuf {
     }
 }
 
-pub(crate) async fn run(format: Format, pushdown: bool, args: CommonBenchArgs) -> Result<()> {
+pub(crate) async fn run(format: Format, args: CommonBenchArgs) -> Result<()> {
     let mut config = SessionConfig::new();
     if let Some(p) = args.partitions {
         config = config.with_target_partitions(p);
-    }
-    {
-        let parquet_opts = &mut config.options_mut().execution.parquet;
-        parquet_opts.pushdown_filters = pushdown;
-        parquet_opts.reorder_filters = pushdown;
-        parquet_opts.schema_force_view_types = true;
     }
 
     let mut vortex_opts = VortexTableOptions::default();
@@ -79,27 +58,26 @@ pub(crate) async fn run(format: Format, pushdown: bool, args: CommonBenchArgs) -
 
     match args.suite {
         Suite::Tpch | Suite::Blockchain => {
-            let ext = format.file_ext();
             for entry in fs::read_dir(&args.data_dir)? {
                 let path = entry?.path();
-                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
+                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("vortex") {
                     let name = path
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .context("invalid table filename")?;
-                    register_table_for_format(&ctx, name, &path, format).await?;
+                    register_vortex(&ctx, name, &path).await?;
                 } else if path.is_dir() {
                     let name = path
                         .file_name()
                         .and_then(|s| s.to_str())
                         .context("invalid table dirname")?;
-                    register_table_for_format(&ctx, name, &path, format).await?;
+                    register_vortex(&ctx, name, &path).await?;
                 }
             }
         }
         Suite::Clickbench => {
-            let target = resolve_hits_target(&args.data_dir, format);
-            register_table_for_format(&ctx, "hits_raw", &target, format).await?;
+            let target = resolve_hits_target(&args.data_dir);
+            register_vortex(&ctx, "hits_raw", &target).await?;
             let schema = ctx.table("hits_raw").await?.schema().clone();
             let needs_date_cast = schema
                 .field_with_unqualified_name("EventDate")
@@ -118,8 +96,8 @@ pub(crate) async fn run(format: Format, pushdown: bool, args: CommonBenchArgs) -
             ctx.sql(ddl).await?.collect().await?;
         }
         Suite::Searchbench => {
-            let target = resolve_hits_target(&args.data_dir, format);
-            register_table_for_format(&ctx, "hits", &target, format).await?;
+            let target = resolve_hits_target(&args.data_dir);
+            register_vortex(&ctx, "hits", &target).await?;
         }
     }
 

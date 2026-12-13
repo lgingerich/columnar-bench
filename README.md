@@ -4,21 +4,21 @@ DataFusion-based **TPC-H**, **ClickBench**, **SearchBench**, and **Blockchain (E
 
 | Format | Encoding / Compression | Runner |
 |---|---|---|
-| `parquet-zstd` | Parquet default encodings (dictionary enabled) + Zstd | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
-| `parquet-frse` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + `UNCOMPRESSED` | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
-| `parquet-frse-zstd` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + Zstd | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
-| `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary disabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet-vortex` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
-| `vortex` | Local Vortex (`vortex-datafusion` + `scan_v2`, `FrseScheme` excluded) | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
-| `vortex-frse` | Local Vortex (`vortex-frse` enabled in BtrBlocks + `scan_v2`) | `df-parquet-vortex` (DataFusion 56 + Arrow 60.2) |
+| `parquet-zstd` | Parquet default encodings (dictionary enabled) + Zstd | `df-parquet` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
+| `parquet-frse` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + `UNCOMPRESSED` | `df-parquet` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
+| `parquet-frse-zstd` | Parquet `Encoding::FRSE` on all string/binary columns (dictionary disabled) + Zstd | `df-parquet` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
+| `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary disabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet` (DataFusion 56 + patched `arrow-rs` `frse-encoding`) |
+| `vortex` | Local Vortex (`vortex-datafusion` + `scan_v2`, `FrseScheme` excluded) | `df-vortex` (DataFusion 56 + Arrow 60.2) |
+| `vortex-frse` | Local Vortex (`vortex-frse` enabled in BtrBlocks + `scan_v2`) | `df-vortex` (DataFusion 56 + Arrow 60.2) |
 | `lance` | Lance v15.0 | `df-lance` (DataFusion 55 + Arrow 59.3) |
 
-> **Why two runners?** `df-parquet-vortex` handles all Parquet and Vortex formats (including FRSE) on a single shared DataFusion 56 + Arrow 60.2 + local Vortex (`scan_v2`) stack, while `df-lance` targets `lance 15.0` (DataFusion 55 / Arrow 59.3) to avoid version conflicts.
+> **Why three runners?** Each format family (`df-parquet`, `df-vortex`, `df-lance`) lives in its own Cargo root so it can independently pin its own DataFusion, Arrow, and format crate versions (or local patches) without cross-format dependency conflicts. Shared benchmark scaffolding lives in `runners/bench-common`.
 
 ## Quick Start
 
 ### 1. Build runners (release)
 
-`runners/df-parquet-vortex/Cargo.toml` points at local checkouts of `vortex` and the patched `arrow-rs` (`frse-encoding`) worktree.
+`runners/df-parquet/Cargo.toml` points at the patched `arrow-rs` (`frse-encoding`) worktree, and `runners/df-vortex/Cargo.toml` points at the local `vortex` checkout.
 
 ```bash
 python3 bench.py build
