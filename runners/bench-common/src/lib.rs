@@ -23,6 +23,19 @@ pub enum Suite {
 }
 
 #[derive(Args, Debug, Clone)]
+pub struct CommonConvertArgs {
+    #[arg(long)]
+    pub input: PathBuf,
+    #[arg(long)]
+    pub output: PathBuf,
+    /// Cast Binary/LargeBinary/BinaryView columns to Utf8 (needed for ClickBench hits.parquet)
+    #[arg(long)]
+    pub binary_as_string: bool,
+    #[arg(long)]
+    pub report: Option<PathBuf>,
+}
+
+#[derive(Args, Debug, Clone)]
 pub struct CommonBenchArgs {
     #[arg(long, value_enum)]
     pub suite: Suite,
@@ -97,21 +110,21 @@ pub fn dir_size_bytes(path: &Path) -> Result<u64> {
     Ok(total)
 }
 
-pub fn collect_parquet_files(input: &Path) -> Result<Vec<PathBuf>> {
+pub fn collect_files_by_ext(input: &Path, ext: &str) -> Result<Vec<PathBuf>> {
     if input.is_file() {
         return Ok(vec![input.to_path_buf()]);
     }
     let mut files = Vec::new();
     for entry in fs::read_dir(input).with_context(|| format!("reading {}", input.display()))? {
         let path = entry?.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("parquet") {
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
             files.push(path);
         } else if path.is_dir() {
             // Support subdirectory-per-table layout (e.g. hits_partitioned/)
             for sub in fs::read_dir(&path)? {
                 let sub_path = sub?.path();
                 if sub_path.is_file()
-                    && sub_path.extension().and_then(|e| e.to_str()) == Some("parquet")
+                    && sub_path.extension().and_then(|e| e.to_str()) == Some(ext)
                 {
                     files.push(sub_path);
                 }
@@ -120,12 +133,57 @@ pub fn collect_parquet_files(input: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     if files.is_empty() {
-        bail!("no .parquet files found under {}", input.display());
+        bail!("no .{ext} files found under {}", input.display());
     }
     Ok(files)
 }
 
-pub fn discover_queries(queries_dir: &Path, filter: Option<&str>) -> Result<Vec<(usize, PathBuf)>> {
+pub fn collect_parquet_files(input: &Path) -> Result<Vec<PathBuf>> {
+    collect_files_by_ext(input, "parquet")
+}
+
+pub fn resolve_hits_target(data_dir: &Path, filename: &str) -> PathBuf {
+    let single = data_dir.join(filename);
+    if single.exists() {
+        single
+    } else {
+        data_dir.to_path_buf()
+    }
+}
+
+pub fn discover_table_entries(data_dir: &Path, file_ext: &str) -> Result<Vec<(String, PathBuf)>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(data_dir).with_context(|| format!("reading {}", data_dir.display()))? {
+        let path = entry?.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(file_ext) {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .context("invalid table filename")?
+                .to_string();
+            entries.push((name, path));
+        } else if path.is_dir() {
+            let has_matching = fs::read_dir(&path)?
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    let p = e.path();
+                    p.is_file() && p.extension().and_then(|ext| ext.to_str()) == Some(file_ext)
+                });
+            if has_matching {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .context("invalid table dirname")?
+                    .to_string();
+                entries.push((name, path));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+fn discover_queries(queries_dir: &Path, filter: Option<&str>) -> Result<Vec<(usize, PathBuf)>> {
     if let Some(csv) = filter {
         let mut out = Vec::new();
         for tok in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -163,7 +221,7 @@ pub fn discover_queries(queries_dir: &Path, filter: Option<&str>) -> Result<Vec<
     Ok(out)
 }
 
-pub fn split_sql_statements(sql: &str) -> Vec<String> {
+fn split_sql_statements(sql: &str) -> Vec<String> {
     let mut stmts = Vec::new();
     let mut current = String::new();
     let mut chars = sql.chars().peekable();
@@ -237,7 +295,7 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
     stmts
 }
 
-pub fn compute_timing_stats(times_ms: &[f64]) -> (Option<f64>, Option<f64>, Option<f64>) {
+fn compute_timing_stats(times_ms: &[f64]) -> (Option<f64>, Option<f64>, Option<f64>) {
     if times_ms.is_empty() {
         return (None, None, None);
     }
@@ -361,6 +419,216 @@ where
     Ok(results)
 }
 
+pub async fn run_convert_pipeline<F>(
+    format_label: &str,
+    args: &CommonConvertArgs,
+    dst_ext: &str,
+    mut convert_one: F,
+) -> Result<()>
+where
+    F: AsyncFnMut(&Path, &Path) -> Result<()>,
+{
+    fs::create_dir_all(&args.output)?;
+    let files = collect_parquet_files(&args.input)?;
+    let start = Instant::now();
+    let mut total_in = 0u64;
+    let mut total_out = 0u64;
+    let mut stats = Vec::with_capacity(files.len());
+
+    for src in &files {
+        let rel = if args.input.is_dir() {
+            src.strip_prefix(&args.input).unwrap_or(src)
+        } else {
+            Path::new(src.file_name().context("invalid input filename")?)
+        };
+        let mut rel_dst = rel.to_path_buf();
+        rel_dst.set_extension(dst_ext);
+        let dst = args.output.join(&rel_dst);
+        if let Some(parent) = dst.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        eprintln!(
+            "[convert:{format_label}] {} -> {}",
+            src.display(),
+            dst.display()
+        );
+        convert_one(src, &dst).await?;
+
+        let in_bytes = fs::metadata(src)?.len();
+        let out_bytes = dir_size_bytes(&dst)?;
+        total_in += in_bytes;
+        total_out += out_bytes;
+        stats.push(FileStat {
+            name: rel_dst.to_string_lossy().to_string(),
+            input_bytes: in_bytes,
+            output_bytes: out_bytes,
+        });
+    }
+
+    let report = ConvertReport {
+        format: format_label.to_string(),
+        input_bytes: total_in,
+        output_bytes: total_out,
+        conversion_secs: start.elapsed().as_secs_f64(),
+        files: stats,
+    };
+    write_json_or_stdout(&report, args.report.as_deref())
+}
+
+pub async fn run_and_report_suite<F>(
+    format_label: &str,
+    engine: &str,
+    args: &CommonBenchArgs,
+    exec_stmt: F,
+) -> Result<()>
+where
+    F: AsyncFnMut(&str) -> std::result::Result<usize, String>,
+{
+    let results = run_query_suite(
+        format_label,
+        &args.queries_dir,
+        args.queries.as_deref(),
+        args.warmup,
+        args.iterations,
+        exec_stmt,
+    )
+    .await?;
+
+    let report = BenchReport {
+        suite: args.suite,
+        format: format_label.to_string(),
+        engine: engine.to_string(),
+        warmup: args.warmup,
+        iterations: args.iterations,
+        data_bytes: dir_size_bytes(&args.data_dir)?,
+        queries: results,
+    };
+    write_json_or_stdout(&report, args.output.as_deref())
+}
+
+#[macro_export]
+macro_rules! define_binary_as_string_transforms {
+    () => {
+        fn transform_field(field: &::arrow::datatypes::Field) -> ::arrow::datatypes::Field {
+            ::arrow::datatypes::Field::new(
+                field.name(),
+                transform_data_type(field.data_type()),
+                field.is_nullable(),
+            )
+            .with_metadata(field.metadata().clone())
+        }
+
+        fn transform_data_type(
+            dt: &::arrow::datatypes::DataType,
+        ) -> ::arrow::datatypes::DataType {
+            match dt {
+                ::arrow::datatypes::DataType::Binary => ::arrow::datatypes::DataType::Utf8,
+                ::arrow::datatypes::DataType::LargeBinary => {
+                    ::arrow::datatypes::DataType::LargeUtf8
+                }
+                ::arrow::datatypes::DataType::BinaryView => ::arrow::datatypes::DataType::Utf8View,
+                ::arrow::datatypes::DataType::Struct(fields) => {
+                    ::arrow::datatypes::DataType::Struct(
+                        fields
+                            .iter()
+                            .map(|f| ::std::sync::Arc::new(transform_field(f)))
+                            .collect(),
+                    )
+                }
+                ::arrow::datatypes::DataType::List(field) => ::arrow::datatypes::DataType::List(
+                    ::std::sync::Arc::new(transform_field(field)),
+                ),
+                ::arrow::datatypes::DataType::LargeList(field) => {
+                    ::arrow::datatypes::DataType::LargeList(::std::sync::Arc::new(
+                        transform_field(field),
+                    ))
+                }
+                ::arrow::datatypes::DataType::Map(field, sorted) => {
+                    ::arrow::datatypes::DataType::Map(
+                        ::std::sync::Arc::new(transform_field(field)),
+                        *sorted,
+                    )
+                }
+                other => other.clone(),
+            }
+        }
+
+        fn transform_schema(
+            schema: &::arrow::datatypes::Schema,
+            binary_as_string: bool,
+        ) -> ::arrow::datatypes::SchemaRef {
+            if !binary_as_string {
+                return ::std::sync::Arc::new(schema.clone());
+            }
+            let fields: ::std::vec::Vec<::std::sync::Arc<::arrow::datatypes::Field>> = schema
+                .fields()
+                .iter()
+                .map(|f| ::std::sync::Arc::new(transform_field(f)))
+                .collect();
+            ::std::sync::Arc::new(::arrow::datatypes::Schema::new_with_metadata(
+                fields,
+                schema.metadata().clone(),
+            ))
+        }
+
+        fn transform_batch(
+            batch: ::arrow::record_batch::RecordBatch,
+            target_schema: &::arrow::datatypes::SchemaRef,
+            binary_as_string: bool,
+        ) -> ::std::result::Result<::arrow::record_batch::RecordBatch, ::arrow::error::ArrowError> {
+            if !binary_as_string {
+                return ::std::result::Result::Ok(batch);
+            }
+            let cast_opts = ::arrow::compute::CastOptions {
+                safe: false,
+                ..::std::default::Default::default()
+            };
+            let mut cols: ::std::vec::Vec<::arrow::array::ArrayRef> =
+                ::std::vec::Vec::with_capacity(batch.num_columns());
+            for (col, field) in batch.columns().iter().zip(target_schema.fields()) {
+                if col.data_type() != field.data_type() {
+                    cols.push(::arrow::compute::cast_with_options(
+                        col,
+                        field.data_type(),
+                        &cast_opts,
+                    )?);
+                } else {
+                    cols.push(col.clone());
+                }
+            }
+            ::arrow::record_batch::RecordBatch::try_new(target_schema.clone(), cols)
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! register_clickbench_hits_view {
+    ($ctx:expr) => {{
+        let ctx = $ctx;
+        let schema = ctx.table("hits_raw").await?.schema().clone();
+        let needs_date_cast = schema
+            .field_with_unqualified_name("EventDate")
+            .map(|f| {
+                matches!(
+                    f.data_type(),
+                    ::arrow::datatypes::DataType::UInt16
+                        | ::arrow::datatypes::DataType::Int16
+                        | ::arrow::datatypes::DataType::Int32
+                )
+            })
+            .unwrap_or(false);
+        let ddl = if needs_date_cast {
+            $crate::HITS_VIEW_DDL
+        } else {
+            $crate::HITS_VIEW_PASSTHROUGH_DDL
+        };
+        ctx.sql(ddl).await?.collect().await?;
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +703,36 @@ mod tests {
             filtered.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
             vec![1, 10]
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovers_table_entries_and_resolves_hits_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "bench-common-tables-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("lineitem")).unwrap();
+        fs::create_dir_all(dir.join("empty_dir")).unwrap();
+        fs::write(dir.join("orders.parquet"), b"x").unwrap();
+        fs::write(dir.join("lineitem").join("part-0.parquet"), b"y").unwrap();
+        fs::write(dir.join("notes.txt"), b"z").unwrap();
+
+        let entries = discover_table_entries(&dir, "parquet").unwrap();
+        assert_eq!(
+            entries.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            vec!["lineitem", "orders"]
+        );
+
+        let files = collect_files_by_ext(&dir, "parquet").unwrap();
+        assert_eq!(files.len(), 2);
+
+        assert_eq!(resolve_hits_target(&dir, "hits.parquet"), dir);
+        let hits = dir.join("hits.parquet");
+        fs::write(&hits, b"h").unwrap();
+        assert_eq!(resolve_hits_target(&dir, "hits.parquet"), hits);
 
         let _ = fs::remove_dir_all(&dir);
     }

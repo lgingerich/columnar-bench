@@ -1,13 +1,11 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use arrow::array::RecordBatch;
-use arrow::datatypes::DataType;
 use bench_common::{
-    BenchReport, CommonBenchArgs, HITS_VIEW_DDL, HITS_VIEW_PASSTHROUGH_DDL, Suite, dir_size_bytes,
-    run_query_suite, write_json_or_stdout,
+    CommonBenchArgs, Suite, discover_table_entries, resolve_hits_target, run_and_report_suite,
 };
 use datafusion::common::GetExt;
 use datafusion::datasource::provider::DefaultTableFactory;
@@ -26,15 +24,6 @@ async fn register_vortex(ctx: &SessionContext, table_name: &str, path: &Path) ->
     );
     ctx.sql(&sql).await?.collect().await?;
     Ok(())
-}
-
-fn resolve_hits_target(data_dir: &Path) -> PathBuf {
-    let single = data_dir.join("hits.vortex");
-    if single.exists() {
-        single
-    } else {
-        data_dir.to_path_buf()
-    }
 }
 
 pub(crate) async fn run(format: Format, args: CommonBenchArgs) -> Result<()> {
@@ -60,71 +49,25 @@ pub(crate) async fn run(format: Format, args: CommonBenchArgs) -> Result<()> {
 
     match args.suite {
         Suite::Tpch | Suite::Blockchain => {
-            for entry in fs::read_dir(&args.data_dir)? {
-                let path = entry?.path();
-                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("vortex") {
-                    let name = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .context("invalid table filename")?;
-                    register_vortex(&ctx, name, &path).await?;
-                } else if path.is_dir() {
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .context("invalid table dirname")?;
-                    register_vortex(&ctx, name, &path).await?;
-                }
+            for (name, path) in discover_table_entries(&args.data_dir, "vortex")? {
+                register_vortex(&ctx, &name, &path).await?;
             }
         }
         Suite::Clickbench => {
-            let target = resolve_hits_target(&args.data_dir);
+            let target = resolve_hits_target(&args.data_dir, "hits.vortex");
             register_vortex(&ctx, "hits_raw", &target).await?;
-            let schema = ctx.table("hits_raw").await?.schema().clone();
-            let needs_date_cast = schema
-                .field_with_unqualified_name("EventDate")
-                .map(|f| {
-                    matches!(
-                        f.data_type(),
-                        DataType::UInt16 | DataType::Int16 | DataType::Int32
-                    )
-                })
-                .unwrap_or(false);
-            let ddl = if needs_date_cast {
-                HITS_VIEW_DDL
-            } else {
-                HITS_VIEW_PASSTHROUGH_DDL
-            };
-            ctx.sql(ddl).await?.collect().await?;
+            bench_common::register_clickbench_hits_view!(&ctx);
         }
         Suite::Searchbench => {
-            let target = resolve_hits_target(&args.data_dir);
+            let target = resolve_hits_target(&args.data_dir, "hits.vortex");
             register_vortex(&ctx, "hits", &target).await?;
         }
     }
 
-    let results = run_query_suite(
-        format.as_str(),
-        &args.queries_dir,
-        args.queries.as_deref(),
-        args.warmup,
-        args.iterations,
-        async |stmt| {
-            let df = ctx.sql(stmt).await.map_err(|e| e.to_string())?;
-            let batches = df.collect().await.map_err(|e| e.to_string())?;
-            Ok(batches.iter().map(RecordBatch::num_rows).sum())
-        },
-    )
-    .await?;
-
-    let report = BenchReport {
-        suite: args.suite,
-        format: format.as_str().to_string(),
-        engine: "datafusion-56".to_string(),
-        warmup: args.warmup,
-        iterations: args.iterations,
-        data_bytes: dir_size_bytes(&args.data_dir)?,
-        queries: results,
-    };
-    write_json_or_stdout(&report, args.output.as_deref())
+    run_and_report_suite(format.as_str(), "datafusion-56", &args, async |stmt| {
+        let df = ctx.sql(stmt).await.map_err(|e| e.to_string())?;
+        let batches = df.collect().await.map_err(|e| e.to_string())?;
+        Ok(batches.iter().map(RecordBatch::num_rows).sum())
+    })
+    .await
 }

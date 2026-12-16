@@ -1,10 +1,11 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
+use bench_common::{collect_files_by_ext, write_json_or_stdout};
 use futures::stream::{self, StreamExt};
 use serde::Serialize;
 use vortex::VortexSessionDefault;
@@ -66,50 +67,16 @@ fn is_vortex_string_or_binary(dt: &VortexDType) -> bool {
     matches!(dt, VortexDType::Utf8(_) | VortexDType::Binary(_))
 }
 
-fn collect_vortex_files(input: &Path) -> Result<Vec<(String, PathBuf)>> {
-    if input.is_file() {
-        let name = input
+fn table_name_for_path(data_dir: &Path, path: &Path) -> String {
+    if data_dir.is_file() {
+        return path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("table")
             .to_string();
-        return Ok(vec![(name, input.to_path_buf())]);
     }
-    let mut files = Vec::new();
-    for entry in fs::read_dir(input).with_context(|| format!("reading {}", input.display()))? {
-        let path = entry?.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("vortex") {
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("table")
-                .to_string();
-            files.push((name, path));
-        } else if path.is_dir() {
-            let dir_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("table")
-                .to_string();
-            for sub in fs::read_dir(&path)? {
-                let sub_path = sub?.path();
-                if sub_path.is_file()
-                    && sub_path.extension().and_then(|e| e.to_str()) == Some("vortex")
-                {
-                    let sub_name = sub_path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("part");
-                    files.push((format!("{dir_name}/{sub_name}"), sub_path));
-                }
-            }
-        }
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    if files.is_empty() {
-        bail!("no .vortex files found under {}", input.display());
-    }
-    Ok(files)
+    let rel = path.strip_prefix(data_dir).unwrap_or(path);
+    rel.with_extension("").to_string_lossy().to_string()
 }
 
 fn walk_layout_for_chunks(
@@ -249,14 +216,13 @@ fn describe_serialized_array(parts: &SerializedArray, ctx: &ReadContext, depth: 
 }
 
 fn fmt_bytes_human(n: u64) -> String {
-    let mut val = n as f64;
-    for unit in ["B", "KiB", "MiB", "GiB"] {
-        if val < 1024.0 || unit == "GiB" {
-            return if unit == "B" {
-                format!("{n} B")
-            } else {
-                format!("{val:.2} {unit}")
-            };
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut val = n as f64 / 1024.0;
+    for unit in ["KiB", "MiB"] {
+        if val < 1024.0 {
+            return format!("{val:.2} {unit}");
         }
         val /= 1024.0;
     }
@@ -359,13 +325,14 @@ fn print_table_report(
 }
 
 pub(crate) async fn run(data_dir: &Path, all_columns: bool, as_json: bool) -> Result<()> {
-    let files = collect_vortex_files(data_dir)?;
+    let files = collect_files_by_ext(data_dir, "vortex")?;
     let session = VortexSession::default().with_tokio();
 
     let mut table_reports = Vec::with_capacity(files.len());
     let mut global_summary: BTreeMap<String, EncodingStats> = BTreeMap::new();
 
-    for (table_name, path) in &files {
+    for path in &files {
+        let table_name = table_name_for_path(data_dir, path);
         let file_bytes = fs::metadata(path)?.len();
         let vxf = session
             .open_options()
@@ -466,7 +433,7 @@ pub(crate) async fn run(data_dir: &Path, all_columns: bool, as_json: bool) -> Re
         col_reports.sort_by_key(|a| Reverse(a.total_bytes));
 
         table_reports.push(TableEncodingReport {
-            table: table_name.clone(),
+            table: table_name,
             file_bytes,
             row_count: vxf.row_count(),
             columns: col_reports,
@@ -479,7 +446,7 @@ pub(crate) async fn run(data_dir: &Path, all_columns: bool, as_json: bool) -> Re
             tables: table_reports,
             summary_by_encoding: global_summary,
         };
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        write_json_or_stdout(&report, None)?;
         return Ok(());
     }
 

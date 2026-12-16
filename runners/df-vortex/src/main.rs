@@ -5,7 +5,7 @@ mod inspect;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use bench_common::CommonBenchArgs;
+use bench_common::{CommonBenchArgs, CommonConvertArgs};
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
@@ -19,17 +19,10 @@ struct Cli {
 enum Commands {
     /// Convert Parquet file(s) into Vortex file(s)
     Convert {
-        #[arg(long)]
-        input: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
         #[arg(long, value_enum)]
         format: Format,
-        /// Cast Binary/LargeBinary/BinaryView columns to Utf8 (needed for ClickBench hits.parquet)
-        #[arg(long)]
-        binary_as_string: bool,
-        #[arg(long)]
-        report: Option<PathBuf>,
+        #[command(flatten)]
+        common: CommonConvertArgs,
     },
     /// Run benchmark SQL queries on Vortex dataset(s) using DataFusion
     Bench {
@@ -70,13 +63,7 @@ impl Format {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Convert {
-            input,
-            output,
-            format,
-            binary_as_string,
-            report,
-        } => convert::run(&input, &output, format, binary_as_string, report.as_deref()).await,
+        Commands::Convert { format, common } => convert::run(format, common).await,
         Commands::Bench { format, common } => bench::run(format, common).await,
         Commands::Inspect {
             data_dir,
