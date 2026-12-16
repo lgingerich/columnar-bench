@@ -1,5 +1,7 @@
 # Benchmark Results
 
+> **Snapshot scope:** These tables reflect the original 7-format benchmark snapshot (prior to adding `parquet-fsst*`, `parquet-onpair*`, and `--encoded-pushdown`). Run `python3 bench.py report results/<dataset>` to view the latest saved numbers.
+
 All benchmarks run on Apache DataFusion (`--warmup 1 --iterations 3`, median latency in ms). Row counts verified 100% identical across all formats on every query. Fastest/smallest value per row is **bolded**.
 
 ## ClickBench (43 Queries)
