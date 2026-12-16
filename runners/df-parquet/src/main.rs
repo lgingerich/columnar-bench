@@ -194,9 +194,10 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
         for field in schema.fields() {
             if is_string_or_binary(field.data_type()) {
                 let col = ColumnPath::from(field.name().as_str());
-                builder = builder
-                    .set_column_dictionary_enabled(col.clone(), false)
-                    .set_column_encoding(col.clone(), encoding);
+                if encoding == Encoding::FRSE {
+                    builder = builder.set_column_dictionary_enabled(col.clone(), false);
+                }
+                builder = builder.set_column_encoding(col.clone(), encoding);
                 if string_uncompressed {
                     builder = builder.set_column_compression(col, Compression::UNCOMPRESSED);
                 }
