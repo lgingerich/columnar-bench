@@ -85,18 +85,76 @@ impl BloomFilterStatistics {
         match value {
             ScalarValue::Utf8(Some(v))
             | ScalarValue::Utf8View(Some(v))
-            | ScalarValue::LargeUtf8(Some(v)) => sbbf.check(&v.as_str()),
+            | ScalarValue::LargeUtf8(Some(v)) => {
+                if !matches!(parquet_type, Type::BYTE_ARRAY) {
+                    return true;
+                }
+                sbbf.check(&v.as_str())
+            }
             ScalarValue::Binary(Some(v))
             | ScalarValue::BinaryView(Some(v))
-            | ScalarValue::LargeBinary(Some(v)) => sbbf.check(v),
-            ScalarValue::FixedSizeBinary(_size, Some(v)) => sbbf.check(v),
-            ScalarValue::Boolean(Some(v)) => sbbf.check(v),
-            ScalarValue::Float64(Some(v)) => sbbf.check(v),
-            ScalarValue::Float32(Some(v)) => sbbf.check(v),
-            ScalarValue::Int64(Some(v)) => sbbf.check(v),
-            ScalarValue::Int32(Some(v)) => sbbf.check(v),
-            ScalarValue::UInt64(Some(v)) => sbbf.check(v),
-            ScalarValue::UInt32(Some(v)) => sbbf.check(v),
+            | ScalarValue::LargeBinary(Some(v)) => {
+                if !matches!(parquet_type, Type::BYTE_ARRAY) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
+            ScalarValue::FixedSizeBinary(_size, Some(v)) => {
+                if !matches!(parquet_type, Type::FIXED_LEN_BYTE_ARRAY) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
+            ScalarValue::Boolean(Some(v)) => {
+                if !matches!(parquet_type, Type::BOOLEAN) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
+            ScalarValue::Float64(Some(v)) => {
+                if !matches!(parquet_type, Type::DOUBLE) || v.is_nan() {
+                    return true;
+                }
+                if *v == 0.0 {
+                    sbbf.check(&0.0_f64) || sbbf.check(&(-0.0_f64))
+                } else {
+                    sbbf.check(v)
+                }
+            }
+            ScalarValue::Float32(Some(v)) => {
+                if !matches!(parquet_type, Type::FLOAT) || v.is_nan() {
+                    return true;
+                }
+                if *v == 0.0 {
+                    sbbf.check(&0.0_f32) || sbbf.check(&(-0.0_f32))
+                } else {
+                    sbbf.check(v)
+                }
+            }
+            ScalarValue::Int64(Some(v)) => {
+                if !matches!(parquet_type, Type::INT64) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
+            ScalarValue::Int32(Some(v)) => {
+                if !matches!(parquet_type, Type::INT32) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
+            ScalarValue::UInt64(Some(v)) => {
+                if !matches!(parquet_type, Type::INT64) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
+            ScalarValue::UInt32(Some(v)) => {
+                if !matches!(parquet_type, Type::INT32) {
+                    return true;
+                }
+                sbbf.check(v)
+            }
             ScalarValue::Decimal128(Some(v), p, s) => match parquet_type {
                 Type::INT32 => {
                     //https://github.com/apache/parquet-format/blob/eb4b31c1d64a01088d02a2f9aefc6c17c54cc6fc/Encodings.md?plain=1#L35-L42

@@ -129,7 +129,10 @@ impl DatafusionArrowPredicate {
     ) -> Result<Self> {
         let physical_expr =
             reassign_expr_columns(candidate.expr, &candidate.read_plan.projected_schema)?;
-        let compressed_predicate = lower_compressed_string_predicate(&physical_expr);
+        let compressed_predicate = lower_compressed_string_predicate(
+            &physical_expr,
+            &candidate.read_plan.projected_schema,
+        );
 
         Ok(Self {
             physical_expr,
@@ -178,28 +181,59 @@ impl ArrowPredicate for DatafusionArrowPredicate {
     }
 }
 
-fn is_lossless_string_cast(dt: &arrow::datatypes::DataType) -> bool {
+fn is_utf8_type(dt: &arrow::datatypes::DataType) -> bool {
     matches!(
         dt,
         arrow::datatypes::DataType::Utf8
             | arrow::datatypes::DataType::LargeUtf8
             | arrow::datatypes::DataType::Utf8View
-            | arrow::datatypes::DataType::Binary
+    )
+}
+
+fn is_binary_type(dt: &arrow::datatypes::DataType) -> bool {
+    matches!(
+        dt,
+        arrow::datatypes::DataType::Binary
             | arrow::datatypes::DataType::LargeBinary
             | arrow::datatypes::DataType::BinaryView
     )
 }
 
-fn is_column_ref(expr: &Arc<dyn PhysicalExpr>) -> bool {
-    if expr.downcast_ref::<Column>().is_some() {
-        return true;
+fn is_lossless_string_cast(
+    from: &arrow::datatypes::DataType,
+    to: &arrow::datatypes::DataType,
+) -> bool {
+    (is_utf8_type(from) && (is_utf8_type(to) || is_binary_type(to)))
+        || (is_binary_type(from) && is_binary_type(to))
+}
+
+/// Returns the resolved Arrow `DataType` if `expr` is a direct reference to a
+/// flat string or binary column in `projected_schema` (optionally wrapped in
+/// lossless, infallible string/binary casts).
+fn resolve_string_column_type<'a>(
+    expr: &'a Arc<dyn PhysicalExpr>,
+    projected_schema: &'a Schema,
+) -> Option<&'a arrow::datatypes::DataType> {
+    if let Some(col) = expr.downcast_ref::<Column>() {
+        let field = projected_schema.fields().get(col.index())?;
+        if field.name() != col.name() {
+            return None;
+        }
+        let dt = field.data_type();
+        return (is_utf8_type(dt) || is_binary_type(dt)).then_some(dt);
     }
-    if let Some(cast) = expr.downcast_ref::<CastExpr>()
-        && is_lossless_string_cast(cast.cast_type())
-    {
-        return is_column_ref(cast.expr());
+    if let Some(cast) = expr.downcast_ref::<CastExpr>() {
+        let inner_dt = resolve_string_column_type(cast.expr(), projected_schema)?;
+        let target_dt = cast.cast_type();
+        if is_lossless_string_cast(inner_dt, target_dt) {
+            return Some(target_dt);
+        }
     }
-    false
+    None
+}
+
+fn is_column_ref(expr: &Arc<dyn PhysicalExpr>, projected_schema: &Schema) -> bool {
+    resolve_string_column_type(expr, projected_schema).is_some()
 }
 
 fn extract_string_bytes(expr: &Arc<dyn PhysicalExpr>) -> Option<Vec<u8>> {
@@ -225,10 +259,15 @@ fn negate_compressed_predicate(
         CompressedStringPredicate::Le(v) => Some(CompressedStringPredicate::Gt(v)),
         CompressedStringPredicate::Gt(v) => Some(CompressedStringPredicate::Le(v)),
         CompressedStringPredicate::Ge(v) => Some(CompressedStringPredicate::Lt(v)),
-        CompressedStringPredicate::In { values, negated } => Some(CompressedStringPredicate::In {
-            values,
-            negated: !negated,
-        }),
+        CompressedStringPredicate::In { values, negated } => {
+            if values.is_empty() {
+                return None;
+            }
+            Some(CompressedStringPredicate::In {
+                values,
+                negated: !negated,
+            })
+        }
         CompressedStringPredicate::Like {
             pattern,
             case_insensitive,
@@ -256,22 +295,25 @@ fn negate_compressed_predicate(
 /// for direct compressed-domain evaluation on `Encoding::FRSE` Parquet pages.
 fn lower_compressed_string_predicate(
     expr: &Arc<dyn PhysicalExpr>,
+    projected_schema: &Schema,
 ) -> Option<CompressedStringPredicate> {
     if let Some(not_expr) = expr.downcast_ref::<NotExpr>() {
-        return lower_compressed_string_predicate(not_expr.arg())
+        return lower_compressed_string_predicate(not_expr.arg(), projected_schema)
             .and_then(negate_compressed_predicate);
     }
 
     if let Some(is_null) = expr.downcast_ref::<IsNullExpr>() {
-        return is_column_ref(is_null.arg()).then_some(CompressedStringPredicate::IsNull);
+        return is_column_ref(is_null.arg(), projected_schema)
+            .then_some(CompressedStringPredicate::IsNull);
     }
 
     if let Some(is_not_null) = expr.downcast_ref::<IsNotNullExpr>() {
-        return is_column_ref(is_not_null.arg()).then_some(CompressedStringPredicate::IsNotNull);
+        return is_column_ref(is_not_null.arg(), projected_schema)
+            .then_some(CompressedStringPredicate::IsNotNull);
     }
 
     if let Some(like) = expr.downcast_ref::<LikeExpr>() {
-        if !is_column_ref(like.expr()) {
+        if !is_column_ref(like.expr(), projected_schema) {
             return None;
         }
         let pattern = extract_string_bytes(like.pattern())?;
@@ -283,7 +325,7 @@ fn lower_compressed_string_predicate(
     }
 
     if let Some(in_list) = expr.downcast_ref::<InListExpr>() {
-        if !is_column_ref(in_list.expr()) || (in_list.list().is_empty() && in_list.negated()) {
+        if !is_column_ref(in_list.expr(), projected_schema) || in_list.list().is_empty() {
             return None;
         }
         let mut values = Vec::with_capacity(in_list.list().len());
@@ -298,9 +340,9 @@ fn lower_compressed_string_predicate(
     }
 
     if let Some(bin) = expr.downcast_ref::<BinaryExpr>() {
-        let (op, bytes) = if is_column_ref(bin.left()) {
+        let (op, bytes) = if is_column_ref(bin.left(), projected_schema) {
             (*bin.op(), extract_string_bytes(bin.right())?)
-        } else if is_column_ref(bin.right()) {
+        } else if is_column_ref(bin.right(), projected_schema) {
             let flipped = match bin.op() {
                 Operator::Eq => Operator::Eq,
                 Operator::NotEq => Operator::NotEq,
@@ -347,7 +389,7 @@ fn lower_compressed_string_predicate(
 
     if let Some(func) = expr.downcast_ref::<ScalarFunctionExpr>() {
         let args = func.args();
-        if args.len() == 2 && is_column_ref(&args[0]) {
+        if args.len() == 2 && is_column_ref(&args[0], projected_schema) {
             let needle = extract_string_bytes(&args[1])?;
             match func.name() {
                 "contains" => {
@@ -678,6 +720,8 @@ pub(crate) struct PrebuiltRowFilterCandidate {
     /// Projection mask over the parquet leaf columns needed to evaluate this
     /// predicate.
     projection_mask: ProjectionMask,
+    /// Projected Arrow schema matching `physical_expr`'s reassigned `Column` indices.
+    projected_schema: SchemaRef,
     /// Precomputed sum-of-compressed-bytes for the referenced columns across
     /// all row groups in the file. Used to sort predicates when
     /// `reorder_predicates` is enabled. Stable across row groups within a
@@ -735,6 +779,7 @@ pub(crate) fn prebuild_row_filter_candidates(
             Ok(PrebuiltRowFilterCandidate {
                 physical_expr,
                 projection_mask: candidate.read_plan.projection_mask.clone(),
+                projected_schema: candidate.read_plan.projected_schema,
                 required_bytes: candidate.required_bytes,
             })
         })
@@ -763,7 +808,17 @@ pub(crate) fn row_filter_from_prebuilt(
     let mut ordered: Vec<(&PrebuiltRowFilterCandidate, Option<CompressedStringPredicate>)> =
         prebuilt
             .iter()
-            .map(|c| (c, lower_compressed_string_predicate(&c.physical_expr)))
+            .map(|c| {
+                let pred = encoded_pushdown
+                    .then(|| {
+                        lower_compressed_string_predicate(
+                            &c.physical_expr,
+                            &c.projected_schema,
+                        )
+                    })
+                    .flatten();
+                (c, pred)
+            })
             .collect();
     if reorder_predicates {
         // Prefer compressed-domain predicates ahead of uncompressed predicates

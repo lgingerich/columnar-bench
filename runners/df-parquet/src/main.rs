@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use arrow::array::{ArrayRef, RecordBatch};
-use arrow::compute::cast;
+use arrow::compute::{CastOptions, cast_with_options};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use bench_common::{
     BenchReport, CommonBenchArgs, ConvertReport, FileStat, HITS_VIEW_DDL,
@@ -125,6 +125,30 @@ fn is_string_or_binary(dt: &DataType) -> bool {
     )
 }
 
+fn transform_field(field: &Field) -> Field {
+    Field::new(
+        field.name(),
+        transform_data_type(field.data_type()),
+        field.is_nullable(),
+    )
+    .with_metadata(field.metadata().clone())
+}
+
+fn transform_data_type(dt: &DataType) -> DataType {
+    match dt {
+        DataType::Binary => DataType::Utf8,
+        DataType::LargeBinary => DataType::LargeUtf8,
+        DataType::BinaryView => DataType::Utf8View,
+        DataType::Struct(fields) => {
+            DataType::Struct(fields.iter().map(|f| Arc::new(transform_field(f))).collect())
+        }
+        DataType::List(field) => DataType::List(Arc::new(transform_field(field))),
+        DataType::LargeList(field) => DataType::LargeList(Arc::new(transform_field(field))),
+        DataType::Map(field, sorted) => DataType::Map(Arc::new(transform_field(field)), *sorted),
+        other => other.clone(),
+    }
+}
+
 fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     if !binary_as_string {
         return Arc::new(schema.clone());
@@ -132,13 +156,7 @@ fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     let fields: Vec<Arc<Field>> = schema
         .fields()
         .iter()
-        .map(|f| {
-            let dt = match f.data_type() {
-                DataType::Binary | DataType::LargeBinary | DataType::BinaryView => DataType::Utf8,
-                other => other.clone(),
-            };
-            Arc::new(Field::new(f.name(), dt, f.is_nullable()).with_metadata(f.metadata().clone()))
-        })
+        .map(|f| Arc::new(transform_field(f)))
         .collect();
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
@@ -151,15 +169,43 @@ fn transform_batch(
     if !binary_as_string {
         return Ok(batch);
     }
+    let cast_opts = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
     let mut cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
     for (col, field) in batch.columns().iter().zip(target_schema.fields()) {
         if col.data_type() != field.data_type() {
-            cols.push(cast(col, field.data_type())?);
+            cols.push(cast_with_options(col, field.data_type(), &cast_opts)?);
         } else {
             cols.push(col.clone());
         }
     }
     Ok(RecordBatch::try_new(target_schema.clone(), cols)?)
+}
+
+fn collect_string_column_paths(field: &Field, prefix: &mut Vec<String>, out: &mut Vec<ColumnPath>) {
+    prefix.push(field.name().clone());
+    match field.data_type() {
+        dt if is_string_or_binary(dt) => {
+            out.push(ColumnPath::new(prefix.clone()));
+        }
+        DataType::Struct(children) => {
+            for child in children {
+                collect_string_column_paths(child, prefix, out);
+            }
+        }
+        DataType::List(item) | DataType::LargeList(item) => {
+            prefix.push("list".to_string());
+            collect_string_column_paths(item, prefix, out);
+            prefix.pop();
+        }
+        DataType::Map(entries, _) => {
+            collect_string_column_paths(entries, prefix, out);
+        }
+        _ => {}
+    }
+    prefix.pop();
 }
 
 fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
@@ -191,16 +237,18 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
     };
     let mut builder = WriterProperties::builder().set_compression(default_compression);
     if let Some(encoding) = string_encoding {
+        let mut paths = Vec::new();
+        let mut prefix = Vec::new();
         for field in schema.fields() {
-            if is_string_or_binary(field.data_type()) {
-                let col = ColumnPath::from(field.name().as_str());
-                if encoding == Encoding::FRSE {
-                    builder = builder.set_column_dictionary_enabled(col.clone(), false);
-                }
-                builder = builder.set_column_encoding(col.clone(), encoding);
-                if string_uncompressed {
-                    builder = builder.set_column_compression(col, Compression::UNCOMPRESSED);
-                }
+            collect_string_column_paths(field, &mut prefix, &mut paths);
+        }
+        for col in paths {
+            if encoding == Encoding::FRSE {
+                builder = builder.set_column_dictionary_enabled(col.clone(), false);
+            }
+            builder = builder.set_column_encoding(col.clone(), encoding);
+            if string_uncompressed {
+                builder = builder.set_column_compression(col, Compression::UNCOMPRESSED);
             }
         }
     }
@@ -208,7 +256,9 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
 }
 
 fn convert_one_file(src: &Path, dst: &Path, format: Format, binary_as_string: bool) -> Result<()> {
-    if let Some(parent) = dst.parent() {
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
 

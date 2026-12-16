@@ -19,9 +19,11 @@ use crate::Format;
 
 async fn register_vortex(ctx: &SessionContext, table_name: &str, path: &Path) -> Result<()> {
     let abs = fs::canonicalize(path)?;
-    let location = abs.to_string_lossy();
-    let sql =
-        format!("CREATE EXTERNAL TABLE \"{table_name}\" STORED AS VORTEX LOCATION '{location}'");
+    let location = abs.to_string_lossy().replace('\'', "''");
+    let escaped_table = table_name.to_lowercase().replace('"', "\"\"");
+    let sql = format!(
+        "CREATE EXTERNAL TABLE \"{escaped_table}\" STORED AS VORTEX LOCATION '{location}'"
+    );
     ctx.sql(&sql).await?.collect().await?;
     Ok(())
 }

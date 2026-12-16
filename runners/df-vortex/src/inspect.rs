@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -174,7 +174,7 @@ fn walk_layout_for_chunks(
                 out,
             )?;
         }
-    } else if layout_id == "vortex.zoned" {
+    } else if layout_id == "vortex.zoned" || layout_id == "vortex.zoned.v2" {
         // Only inspect the data child (skip zone-map statistics tables).
         for (child, name) in children.into_iter().zip(child_names) {
             if name == "data" {
@@ -421,19 +421,29 @@ pub(crate) async fn run(data_dir: &Path, all_columns: bool, as_json: bool) -> Re
 
         let mut by_col: BTreeMap<String, (String, bool, BTreeMap<String, EncodingStats>)> =
             BTreeMap::new();
+        let mut seen_col_segments: BTreeMap<String, HashSet<SegmentId>> = BTreeMap::new();
+        let mut seen_global_segments: HashSet<SegmentId> = HashSet::new();
         for (chunk, enc) in resolved {
+            let is_dict_values = enc.contains("dict_layout[values]");
+            let col_seen = seen_col_segments.entry(chunk.column.clone()).or_default();
             let entry = by_col
                 .entry(chunk.column)
                 .or_insert_with(|| (chunk.dtype, chunk.is_string_or_binary, BTreeMap::new()));
             let st = entry.2.entry(enc.clone()).or_default();
             st.chunks += 1;
             st.rows += chunk.row_count;
-            st.bytes += chunk.segment_bytes;
+            if col_seen.insert(chunk.segment_id) {
+                st.bytes += chunk.segment_bytes;
+            }
 
             let g = global_summary.entry(enc).or_default();
             g.chunks += 1;
-            g.rows += chunk.row_count;
-            g.bytes += chunk.segment_bytes;
+            if !is_dict_values {
+                g.rows += chunk.row_count;
+            }
+            if seen_global_segments.insert(chunk.segment_id) {
+                g.bytes += chunk.segment_bytes;
+            }
         }
 
         let mut col_reports = Vec::with_capacity(by_col.len());

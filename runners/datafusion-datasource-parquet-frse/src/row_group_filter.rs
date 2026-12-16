@@ -46,6 +46,9 @@ pub(crate) fn row_group_in_range(
     range: &FileRange,
     assignment: RowGroupRangeAssignment,
 ) -> bool {
+    if metadata.num_columns() == 0 {
+        return false;
+    }
     let col = metadata.column(0);
     let data_page_offset = col.data_page_offset();
     let offset = match assignment {
@@ -410,8 +413,7 @@ impl RowGroupAccessPlanFilter {
         }
         let arrow_schema = pruning_stats.arrow_schema;
 
-        let Some(inverted_predicate) = build_inverted_predicate(predicate, arrow_schema)
-        else {
+        let Some(inverted_predicate) = build_inverted_predicate(predicate) else {
             return;
         };
 

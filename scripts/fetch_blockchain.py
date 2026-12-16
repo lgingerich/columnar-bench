@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import boto3
+import pyarrow as pa
 import pyarrow.parquet as pq
 from deltalake import DeltaTable
 
@@ -53,6 +54,59 @@ def download_one(s3, key: str, dest: Path) -> Path:
     return dest
 
 
+def _align_table_to_schema(tbl: pa.Table, target_schema: pa.Schema) -> pa.Table:
+    if tbl.schema.equals(target_schema):
+        return tbl
+    arrays = []
+    for field in target_schema:
+        idx = tbl.schema.get_field_index(field.name)
+        if idx == -1:
+            arrays.append(pa.nulls(tbl.num_rows, type=field.type))
+        else:
+            col = tbl.column(idx)
+            if col.type != field.type:
+                col = col.cast(field.type)
+            arrays.append(col)
+    return pa.Table.from_arrays(arrays, schema=target_schema)
+
+
+def _merge_parquet_files(local_paths: list[Path], out_path: Path) -> int:
+    """Merge local Parquet files into a single Zstd-compressed Parquet file atomically."""
+    parquet_files = [pq.ParquetFile(p) for p in local_paths]
+    target_schema = pa.unify_schemas(
+        [pf.schema_arrow for pf in parquet_files],
+        promote_options="permissive",
+    )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    writer = None
+    total_rows = 0
+    wrote_any = False
+    try:
+        writer = pq.ParquetWriter(tmp_path, target_schema, compression="zstd")
+        for pf in parquet_files:
+            for rg in range(pf.num_row_groups):
+                tbl = _align_table_to_schema(pf.read_row_group(rg), target_schema)
+                writer.write_table(tbl)
+                total_rows += tbl.num_rows
+                wrote_any = True
+        if not wrote_any:
+            writer.write_table(target_schema.empty_table())
+        writer.close()
+        writer = None
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return total_rows
+
+
 def fetch_table(
     s3,
     storage_opts: dict[str, str],
@@ -62,6 +116,7 @@ def fetch_table(
     out_path: Path,
     workers: int,
 ) -> tuple[int, int]:
+    block_ranges = list(dict.fromkeys(block_ranges))
     dt = DeltaTable(f"s3://{BUCKET}/{chain}/{table}", storage_options=storage_opts)
     uris: list[str] = []
     for br in block_ranges:
@@ -84,21 +139,7 @@ def fetch_table(
 
         # Stream row-group by row-group into a single Zstd-compressed Parquet file
         # to keep memory usage bounded.
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        writer = None
-        total_rows = 0
-        try:
-            for p in local_paths:
-                pf = pq.ParquetFile(p)
-                for rg in range(pf.num_row_groups):
-                    tbl = pf.read_row_group(rg)
-                    if writer is None:
-                        writer = pq.ParquetWriter(out_path, tbl.schema, compression="zstd")
-                    writer.write_table(tbl)
-                    total_rows += tbl.num_rows
-        finally:
-            if writer is not None:
-                writer.close()
+        total_rows = _merge_parquet_files(local_paths, out_path)
 
     size_bytes = out_path.stat().st_size
     print(
@@ -125,7 +166,9 @@ def main() -> None:
         if var not in os.environ:
             raise SystemExit(f"Missing required env var {var}. Run under infisical run.")
 
-    block_ranges = [int(x.strip()) for x in args.block_ranges.split(",") if x.strip()]
+    block_ranges = list(dict.fromkeys(int(x.strip()) for x in args.block_ranges.split(",") if x.strip()))
+    if not block_ranges:
+        raise SystemExit("--block-ranges must contain at least one integer partition ID")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 

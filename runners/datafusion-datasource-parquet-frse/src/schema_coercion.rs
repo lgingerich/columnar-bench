@@ -21,7 +21,7 @@
 //! values keep going through the validating cast instead.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -343,12 +343,15 @@ fn can_promote_to_dictionary_type(
         return common_dictionary_key_type(file_key, table_key)
             .is_some_and(|common| &common == table_key.as_ref());
     }
-    // Plain file field: only allow promotion if the table key is at least Int32 wide.
-    // A plain column can have any number of distinct values, so narrow keys (Int8, Int16)
-    // are unsafe — uniform_dict_schemas widens to Int32 when a plain file is present, so
-    // this guard handles the case where can_promote_to_dictionary_type is called directly.
-    common_dictionary_key_type(&DataType::Int32, table_key)
-        .is_some_and(|common| &common == table_key.as_ref())
+    // Plain file field: only allow promotion if the table key is at least 32 bits wide.
+    // A plain column can have any number of distinct values, so narrow keys (Int8, Int16,
+    // UInt8, UInt16) are unsafe — uniform_dict_schemas widens to Int32 when a plain file
+    // is present, so this guard handles the case where can_promote_to_dictionary_type is
+    // called directly (including unsigned 32-bit keys like UInt32).
+    matches!(
+        table_key.as_ref(),
+        DataType::Int32 | DataType::UInt32 | DataType::Int64 | DataType::UInt64
+    )
 }
 
 /// Normalize per-file schemas so that a column promoted to `Dictionary` in
@@ -522,19 +525,55 @@ impl<'a> Int96Coercer<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Int96PathStep<'a> {
+    Field(&'a str),
+    ListElement(&'a str),
+}
+
+/// Match an Arrow-schema traversal path against a Parquet column's path parts.
+///
+/// Using segment slices instead of dot-joined strings avoids collisions between
+/// a field literally named `"a.b"` and a nested field `a -> b`. For list
+/// elements, Parquet schemas may use 3-level (`[repeated_group, elem]`),
+/// 2-level (`[elem]`), or 1-level repeated-primitive (`[]`) encodings.
+fn matches_int96_parquet_path(steps: &[Int96PathStep<'_>], parts: &[String]) -> bool {
+    let Some((&first, rest_steps)) = steps.split_first() else {
+        return parts.is_empty();
+    };
+    match first {
+        Int96PathStep::Field(name) => {
+            parts.first().is_some_and(|p| p == name)
+                && matches_int96_parquet_path(rest_steps, &parts[1..])
+        }
+        Int96PathStep::ListElement(elem_name) => {
+            // 3-level list: [repeated_group, elem_name, ...]
+            let match_3_level = parts.len() >= 2
+                && parts[1] == elem_name
+                && matches_int96_parquet_path(rest_steps, &parts[2..]);
+            // 2-level list: [elem_name, ...]
+            let match_2_level = parts.first().is_some_and(|p| p == elem_name)
+                && matches_int96_parquet_path(rest_steps, &parts[1..]);
+            // 1-level repeated primitive: no extra path segments beyond the list field itself
+            let match_1_level = rest_steps.is_empty() && parts.is_empty();
+            match_3_level || match_2_level || match_1_level
+        }
+    }
+}
+
 fn coerce_int96_to_resolution_impl(
     parquet_schema: &SchemaDescriptor,
     file_schema: &Schema,
     time_unit: &TimeUnit,
     timezone: Option<&Arc<str>>,
 ) -> Option<Schema> {
-    // Traverse the parquet_schema columns looking for int96 physical types. If encountered, insert
-    // the field's full path into a set.
-    let int96_fields: HashSet<_> = parquet_schema
+    // Traverse the parquet_schema columns looking for int96 physical types. If encountered, record
+    // the column's structured path segments (avoiding dot-joined string collisions).
+    let int96_fields: Vec<Vec<String>> = parquet_schema
         .columns()
         .iter()
         .filter(|f| f.physical_type() == Type::INT96)
-        .map(|f| f.path().string())
+        .map(|f| f.path().parts().to_vec())
         .collect();
 
     if int96_fields.is_empty() {
@@ -547,8 +586,8 @@ fn coerce_int96_to_resolution_impl(
 
     type NestedFields = Rc<RefCell<Vec<FieldRef>>>;
     type StackContext<'a> = (
-        Vec<&'a str>, // The Parquet column path (e.g., "c0.list.element.c1") for the current field.
-        &'a FieldRef, // The current field to be processed.
+        Vec<Int96PathStep<'a>>, // Structured path steps for matching Parquet column path parts.
+        &'a FieldRef,           // The current field to be processed.
         NestedFields, // The parent's fields that this field will be (possibly) type-coerced and
         // inserted into. All fields have a parent, so this is not an Option type.
         Option<NestedFields>, // Nested types need to create their own vector of fields for their
@@ -573,7 +612,14 @@ fn coerce_int96_to_resolution_impl(
             .fields()
             .iter()
             .rev()
-            .map(|f| (vec![f.name().as_str()], f, Rc::clone(&fields), None))
+            .map(|f| {
+                (
+                    vec![Int96PathStep::Field(f.name().as_str())],
+                    f,
+                    Rc::clone(&fields),
+                    None,
+                )
+            })
             .collect();
 
         // Pop fields to DFS into until we have exhausted the stack.
@@ -601,10 +647,7 @@ fn coerce_int96_to_resolution_impl(
                     // stack processing.
                     for child in unprocessed_children.into_iter().rev() {
                         let mut child_path = parquet_path.clone();
-                        // Build up a normalized path that we'll use as a key into the original
-                        // int96_fields set above to test if this originated as int96.
-                        child_path.push(".");
-                        child_path.push(child.name());
+                        child_path.push(Int96PathStep::Field(child.name().as_str()));
                         // Note that here we push the field onto the stack using the struct's
                         // new child_fields vector as the field's parent_fields.
                         stack.push((child_path, child, Rc::clone(&child_fields), None));
@@ -624,8 +667,15 @@ fn coerce_int96_to_resolution_impl(
                     .with_metadata(current_field.metadata().clone());
                     parent_fields.borrow_mut().push(Arc::new(processed_struct));
                 }
-                (DataType::List(unprocessed_child), None) => {
-                    // This is the first time popping off this list. See struct docs above.
+                (
+                    DataType::List(unprocessed_child)
+                    | DataType::LargeList(unprocessed_child)
+                    | DataType::ListView(unprocessed_child)
+                    | DataType::LargeListView(unprocessed_child)
+                    | DataType::FixedSizeList(unprocessed_child, _),
+                    None,
+                ) => {
+                    // This is the first time popping off this list-like type. See struct docs above.
                     let child_fields = Rc::new(RefCell::new(Vec::with_capacity(1)));
                     stack.push((
                         parquet_path.clone(),
@@ -634,29 +684,54 @@ fn coerce_int96_to_resolution_impl(
                         Some(Rc::clone(&child_fields)),
                     ));
                     let mut child_path = parquet_path.clone();
-                    // Spark uses a definition for arrays/lists that results in a group
-                    // named "list" that is not maintained when parsing to Arrow. We just push
-                    // this name into the path.
-                    child_path.push(".list.");
-                    child_path.push(unprocessed_child.name());
+                    child_path
+                        .push(Int96PathStep::ListElement(unprocessed_child.name().as_str()));
                     stack.push((
-                        child_path.clone(),
+                        child_path,
                         unprocessed_child,
                         Rc::clone(&child_fields),
                         None,
                     ));
                 }
                 (DataType::List(_), Some(processed_children)) => {
-                    // This is the second time popping off this list. See struct docs above.
                     let processed_children = processed_children.borrow();
                     assert_eq!(processed_children.len(), 1);
-                    let processed_list = Field::new_list(
-                        current_field.name(),
-                        Arc::clone(&processed_children[0]),
-                        current_field.is_nullable(),
-                    )
-                    .with_metadata(current_field.metadata().clone());
-                    parent_fields.borrow_mut().push(Arc::new(processed_list));
+                    parent_fields.borrow_mut().push(field_with_new_type(
+                        current_field,
+                        DataType::List(Arc::clone(&processed_children[0])),
+                    ));
+                }
+                (DataType::LargeList(_), Some(processed_children)) => {
+                    let processed_children = processed_children.borrow();
+                    assert_eq!(processed_children.len(), 1);
+                    parent_fields.borrow_mut().push(field_with_new_type(
+                        current_field,
+                        DataType::LargeList(Arc::clone(&processed_children[0])),
+                    ));
+                }
+                (DataType::ListView(_), Some(processed_children)) => {
+                    let processed_children = processed_children.borrow();
+                    assert_eq!(processed_children.len(), 1);
+                    parent_fields.borrow_mut().push(field_with_new_type(
+                        current_field,
+                        DataType::ListView(Arc::clone(&processed_children[0])),
+                    ));
+                }
+                (DataType::LargeListView(_), Some(processed_children)) => {
+                    let processed_children = processed_children.borrow();
+                    assert_eq!(processed_children.len(), 1);
+                    parent_fields.borrow_mut().push(field_with_new_type(
+                        current_field,
+                        DataType::LargeListView(Arc::clone(&processed_children[0])),
+                    ));
+                }
+                (DataType::FixedSizeList(_, size), Some(processed_children)) => {
+                    let processed_children = processed_children.borrow();
+                    assert_eq!(processed_children.len(), 1);
+                    parent_fields.borrow_mut().push(field_with_new_type(
+                        current_field,
+                        DataType::FixedSizeList(Arc::clone(&processed_children[0]), *size),
+                    ));
                 }
                 (DataType::Map(unprocessed_child, _), None) => {
                     // This is the first time popping off this map. See struct docs above.
@@ -668,10 +743,9 @@ fn coerce_int96_to_resolution_impl(
                         Some(Rc::clone(&child_fields)),
                     ));
                     let mut child_path = parquet_path.clone();
-                    child_path.push(".");
-                    child_path.push(unprocessed_child.name());
+                    child_path.push(Int96PathStep::Field(unprocessed_child.name().as_str()));
                     stack.push((
-                        child_path.clone(),
+                        child_path,
                         unprocessed_child,
                         Rc::clone(&child_fields),
                         None,
@@ -681,16 +755,15 @@ fn coerce_int96_to_resolution_impl(
                     // This is the second time popping off this map. See struct docs above.
                     let processed_children = processed_children.borrow();
                     assert_eq!(processed_children.len(), 1);
-                    let processed_map = Field::new(
-                        current_field.name(),
+                    parent_fields.borrow_mut().push(field_with_new_type(
+                        current_field,
                         DataType::Map(Arc::clone(&processed_children[0]), *sorted),
-                        current_field.is_nullable(),
-                    )
-                    .with_metadata(current_field.metadata().clone());
-                    parent_fields.borrow_mut().push(Arc::new(processed_map));
+                    ));
                 }
                 (DataType::Timestamp(TimeUnit::Nanosecond, None), None)
-                    if int96_fields.contains(parquet_path.concat().as_str()) =>
+                    if int96_fields
+                        .iter()
+                        .any(|parts| matches_int96_parquet_path(&parquet_path, parts)) =>
                 // We found a timestamp(nanos) and it originated as int96. Coerce it to the correct
                 // time_unit, optionally attaching the requested timezone.
                 {

@@ -410,24 +410,40 @@ impl TreeNodeVisitor<'_> for PushdownChecker<'_> {
             let args = func.args();
 
             if let Some(column) = args.first().and_then(|a| a.downcast_ref::<Column>()) {
-                // for Map columns, get_field performs a runtime key lookup rather than a
-                // schema-level field access so the entire Map column must be read,
-                // we skip the struct field optimization and defer to normal Column traversal
-                let is_map_column = self
+                // For Map columns (or any non-Struct type encountered along a multi-key
+                // get_field path, such as `s['map_field']['key']`), get_field performs a
+                // runtime key lookup rather than a schema-level struct field access, so
+                // we skip the struct field optimization and defer to normal Column traversal.
+                let has_non_struct_path = self
                     .file_schema
                     .index_of(column.name())
                     .ok()
-                    .map(|idx| {
-                        matches!(
-                            self.file_schema.field(idx).data_type(),
-                            DataType::Map(_, _)
-                        )
-                    })
-                    .unwrap_or(false);
+                    .is_some_and(|idx| {
+                        let mut current_type = self.file_schema.field(idx).data_type();
+                        if matches!(current_type, DataType::Map(_, _)) {
+                            return true;
+                        }
+                        for arg in &args[1..] {
+                            let DataType::Struct(fields) = current_type else {
+                                return true;
+                            };
+                            let Some(name) = arg
+                                .downcast_ref::<Literal>()
+                                .and_then(|lit| lit.value().try_as_str().flatten())
+                            else {
+                                break;
+                            };
+                            let Some(field) = fields.iter().find(|f| f.name() == name) else {
+                                break;
+                            };
+                            current_type = field.data_type();
+                        }
+                        false
+                    });
 
                 let return_type = func.return_type();
 
-                if !is_map_column
+                if !has_non_struct_path
                     && (!DataType::is_nested(return_type)
                         || self.is_nested_type_supported(return_type))
                 {
@@ -545,7 +561,18 @@ pub(crate) fn build_projection_read_plan(
     if all_plain_columns {
         let mut root_indices: Vec<usize> = exprs
             .iter()
-            .map(|e| e.downcast_ref::<Column>().unwrap().index())
+            .filter_map(|e| {
+                let col = e.downcast_ref::<Column>()?;
+                if file_schema
+                    .fields()
+                    .get(col.index())
+                    .is_some_and(|f| f.name() == col.name())
+                {
+                    Some(col.index())
+                } else {
+                    file_schema.index_of(col.name()).ok()
+                }
+            })
             .collect();
         root_indices.sort_unstable();
         root_indices.dedup();

@@ -466,11 +466,10 @@ impl PushDecoderStreamState {
             // been handed back yet), step 3 drives it forward and we get
             // another chance at the next boundary — the pruner is stateful
             // and idempotent, so deferring loses nothing.
-            let at_boundary = self
-                .decoder
-                .as_ref()
-                .expect("decoder present")
-                .is_at_row_group_boundary();
+            let Some(decoder) = self.decoder.as_ref() else {
+                return None;
+            };
+            let at_boundary = decoder.is_at_row_group_boundary();
             // Keep `rg_plan.front()` aligned with the row group the decoder will
             // actually emit next: arrow-rs silently finishes row groups whose
             // post-predicate selection is empty without handing back a reader, so

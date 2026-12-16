@@ -249,7 +249,7 @@ impl AsyncFileReader for ParquetFileReader {
         &mut self,
         range: Range<u64>,
     ) -> BoxFuture<'_, parquet::errors::Result<Bytes>> {
-        let bytes_scanned = range.end - range.start;
+        let bytes_scanned = range.end.saturating_sub(range.start);
         self.file_metrics.bytes_scanned.add(bytes_scanned as usize);
         self.store
             .get_range(&self.partitioned_file.object_meta.location, range)
@@ -264,7 +264,10 @@ impl AsyncFileReader for ParquetFileReader {
     where
         Self: Send,
     {
-        let total: u64 = ranges.iter().map(|r| r.end - r.start).sum();
+        let total: u64 = ranges
+            .iter()
+            .map(|r| r.end.saturating_sub(r.start))
+            .sum();
         self.file_metrics.bytes_scanned.add(total as usize);
         async move {
             self.store

@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use arrow::datatypes::Schema;
 use datafusion_expr::Operator;
 use datafusion_physical_expr::expressions::{BinaryExpr, IsNullExpr, NotExpr};
 use datafusion_physical_expr::utils::collect_columns;
@@ -20,19 +19,24 @@ use datafusion_pruning::{PruningPredicate, PruningPredicateBuilder};
 /// is guaranteed to satisfy the original predicate.
 pub(crate) fn build_inverted_predicate(
     predicate: &PruningPredicate,
-    arrow_schema: &Schema,
 ) -> Option<PruningPredicate> {
     // Some pruning rewrites preserve only whether rows can be TRUE, while
     // full-match inference must distinguish FALSE from UNKNOWN.
     if !predicate.can_be_inverted_for_full_match() {
         return None;
     }
+    let predicate_schema = predicate.schema();
     let mut inverted_expr: Arc<dyn PhysicalExpr> =
         Arc::new(NotExpr::new(Arc::clone(predicate.orig_expr())));
 
     let mut columns = collect_columns(predicate.orig_expr())
         .into_iter()
-        .filter(|column| arrow_schema.field(column.index()).is_nullable())
+        .filter(|column| {
+            predicate_schema
+                .fields()
+                .get(column.index())
+                .is_none_or(|field| field.is_nullable())
+        })
         .collect::<Vec<_>>();
     columns.sort_by(|a, b| {
         a.index()
@@ -48,10 +52,10 @@ pub(crate) fn build_inverted_predicate(
         ));
     }
 
-    let simplifier = PhysicalExprSimplifier::new(arrow_schema);
+    let simplifier = PhysicalExprSimplifier::new(predicate_schema.as_ref());
     let inverted_expr = simplifier.simplify(inverted_expr).ok()?;
     PruningPredicateBuilder::new()
-        .with_file_schema(Arc::clone(predicate.schema()))
+        .with_file_schema(Arc::clone(predicate_schema))
         .with_max_in_list_size(predicate.max_in_list_size())
         .try_build(inverted_expr)
         .ok()

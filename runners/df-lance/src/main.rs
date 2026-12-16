@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use arrow::array::{ArrayRef, RecordBatch};
-use arrow::compute::cast;
+use arrow::compute::{CastOptions, cast_with_options};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatchIterator;
 use bench_common::{
@@ -57,6 +57,30 @@ async fn main() -> Result<()> {
     }
 }
 
+fn transform_field(field: &Field) -> Field {
+    Field::new(
+        field.name(),
+        transform_data_type(field.data_type()),
+        field.is_nullable(),
+    )
+    .with_metadata(field.metadata().clone())
+}
+
+fn transform_data_type(dt: &DataType) -> DataType {
+    match dt {
+        DataType::Binary => DataType::Utf8,
+        DataType::LargeBinary => DataType::LargeUtf8,
+        DataType::BinaryView => DataType::Utf8View,
+        DataType::Struct(fields) => {
+            DataType::Struct(fields.iter().map(|f| Arc::new(transform_field(f))).collect())
+        }
+        DataType::List(field) => DataType::List(Arc::new(transform_field(field))),
+        DataType::LargeList(field) => DataType::LargeList(Arc::new(transform_field(field))),
+        DataType::Map(field, sorted) => DataType::Map(Arc::new(transform_field(field)), *sorted),
+        other => other.clone(),
+    }
+}
+
 fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     if !binary_as_string {
         return Arc::new(schema.clone());
@@ -64,13 +88,7 @@ fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     let fields: Vec<Arc<Field>> = schema
         .fields()
         .iter()
-        .map(|f| {
-            let dt = match f.data_type() {
-                DataType::Binary | DataType::LargeBinary | DataType::BinaryView => DataType::Utf8,
-                other => other.clone(),
-            };
-            Arc::new(Field::new(f.name(), dt, f.is_nullable()).with_metadata(f.metadata().clone()))
-        })
+        .map(|f| Arc::new(transform_field(f)))
         .collect();
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
@@ -83,10 +101,14 @@ fn transform_batch(
     if !binary_as_string {
         return Ok(batch);
     }
+    let cast_opts = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
     let mut cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
     for (col, field) in batch.columns().iter().zip(target_schema.fields()) {
         if col.data_type() != field.data_type() {
-            cols.push(cast(col, field.data_type())?);
+            cols.push(cast_with_options(col, field.data_type(), &cast_opts)?);
         } else {
             cols.push(col.clone());
         }
@@ -95,6 +117,15 @@ fn transform_batch(
 }
 
 async fn write_parquet_to_lance(src: &Path, dst: &Path, binary_as_string: bool) -> Result<()> {
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    if dst.exists() {
+        fs::remove_dir_all(dst)?;
+    }
+
     let file = File::open(src).with_context(|| format!("opening {}", src.display()))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
     let target_schema = transform_schema(builder.schema(), binary_as_string);
@@ -130,11 +161,15 @@ async fn run_convert(
     let mut stats = Vec::new();
 
     for src in &files {
-        let stem = src
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("invalid parquet filename")?;
-        let dst = output.join(format!("{stem}.lance"));
+        let rel = if input.is_dir() {
+            src.strip_prefix(input).unwrap_or(src)
+        } else {
+            Path::new(src.file_name().context("invalid parquet filename")?)
+        };
+        let mut dst = output.join(rel);
+        dst.set_extension("lance");
+        let mut rel_lance = rel.to_path_buf();
+        rel_lance.set_extension("lance");
         eprintln!("[convert:lance] {} -> {}", src.display(), dst.display());
         write_parquet_to_lance(src, &dst, binary_as_string).await?;
 
@@ -143,7 +178,7 @@ async fn run_convert(
         total_in += in_bytes;
         total_out += out_bytes;
         stats.push(FileStat {
-            name: format!("{stem}.lance"),
+            name: rel_lance.to_string_lossy().to_string(),
             input_bytes: in_bytes,
             output_bytes: out_bytes,
         });

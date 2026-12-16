@@ -164,16 +164,77 @@ pub fn discover_queries(queries_dir: &Path, filter: Option<&str>) -> Result<Vec<
 }
 
 pub fn split_sql_statements(sql: &str) -> Vec<String> {
-    let stripped = sql
-        .lines()
-        .map(|l| l.split("--").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    stripped
-        .split(';')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    let mut stmts = Vec::new();
+    let mut current = String::new();
+    let mut chars = sql.chars().peekable();
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+
+    while let Some(c) = chars.next() {
+        if in_single_quote {
+            current.push(c);
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    current.push(chars.next().unwrap());
+                } else {
+                    in_single_quote = false;
+                }
+            }
+        } else if in_double_quote {
+            current.push(c);
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    current.push(chars.next().unwrap());
+                } else {
+                    in_double_quote = false;
+                }
+            }
+        } else {
+            match c {
+                '\'' => {
+                    in_single_quote = true;
+                    current.push(c);
+                }
+                '"' => {
+                    in_double_quote = true;
+                    current.push(c);
+                }
+                '-' if chars.peek() == Some(&'-') => {
+                    chars.next();
+                    while let Some(&nc) = chars.peek() {
+                        if nc == '\n' {
+                            break;
+                        }
+                        chars.next();
+                    }
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    while let Some(bc) = chars.next() {
+                        if bc == '*' && chars.peek() == Some(&'/') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    current.push(' ');
+                }
+                ';' => {
+                    let trimmed = current.trim();
+                    if !trimmed.is_empty() {
+                        stmts.push(trimmed.to_string());
+                    }
+                    current.clear();
+                }
+                _ => current.push(c),
+            }
+        }
+    }
+
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        stmts.push(trimmed.to_string());
+    }
+    stmts
 }
 
 pub fn compute_timing_stats(times_ms: &[f64]) -> (Option<f64>, Option<f64>, Option<f64>) {
@@ -182,16 +243,23 @@ pub fn compute_timing_stats(times_ms: &[f64]) -> (Option<f64>, Option<f64>, Opti
     }
     let mut sorted = times_ms.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let med = sorted[sorted.len() / 2];
+    let n = sorted.len();
+    let med = if n % 2 == 0 {
+        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+    } else {
+        sorted[n / 2]
+    };
     let min = sorted[0];
-    let mean = times_ms.iter().sum::<f64>() / times_ms.len() as f64;
+    let mean = times_ms.iter().sum::<f64>() / n as f64;
     (Some(med), Some(min), Some(mean))
 }
 
 pub fn write_json_or_stdout<T: Serialize>(report: &T, output_path: Option<&Path>) -> Result<()> {
     let json = serde_json::to_string_pretty(report)?;
     if let Some(p) = output_path {
-        if let Some(parent) = p.parent() {
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         fs::write(p, &json)?;
@@ -199,6 +267,16 @@ pub fn write_json_or_stdout<T: Serialize>(report: &T, output_path: Option<&Path>
         println!("{json}");
     }
     Ok(())
+}
+
+fn is_ddl_statement(stmt: &str) -> bool {
+    let first_word = stmt.split_whitespace().next().unwrap_or("");
+    first_word.eq_ignore_ascii_case("CREATE") || first_word.eq_ignore_ascii_case("DROP")
+}
+
+fn is_drop_statement(stmt: &str) -> bool {
+    let first_word = stmt.split_whitespace().next().unwrap_or("");
+    first_word.eq_ignore_ascii_case("DROP")
 }
 
 pub async fn run_query_suite<F>(
@@ -225,12 +303,23 @@ where
         for run_idx in 0..(warmup + iterations) {
             let t0 = Instant::now();
             let mut last_rows = 0usize;
+            let mut query_rows: Option<usize> = None;
             let mut run_err = None;
-            for stmt in &stmts {
+            for (stmt_idx, stmt) in stmts.iter().enumerate() {
                 match exec_stmt(stmt).await {
-                    Ok(rows) => last_rows = rows,
+                    Ok(rows) => {
+                        last_rows = rows;
+                        if !is_ddl_statement(stmt) {
+                            query_rows = Some(rows);
+                        }
+                    }
                     Err(e) => {
                         run_err = Some(e);
+                        for cleanup_stmt in &stmts[stmt_idx + 1..] {
+                            if is_drop_statement(cleanup_stmt) {
+                                let _ = exec_stmt(cleanup_stmt).await;
+                            }
+                        }
                         break;
                     }
                 }
@@ -242,7 +331,7 @@ where
             }
             if run_idx >= warmup {
                 times_ms.push(elapsed_ms);
-                row_count = Some(last_rows);
+                row_count = Some(query_rows.unwrap_or(last_rows));
             }
         }
 
@@ -283,12 +372,50 @@ mod tests {
     }
 
     #[test]
+    fn splits_sql_preserves_quotes_and_strips_block_comments() {
+        let sql = "SELECT 'a--b;c', 'it''s; -- ok', \"col;name\" FROM t /* block; -- comment */ WHERE x = \"a\"\"b\";\nSELECT/*c*/2;";
+        assert_eq!(
+            split_sql_statements(sql),
+            vec![
+                "SELECT 'a--b;c', 'it''s; -- ok', \"col;name\" FROM t   WHERE x = \"a\"\"b\"",
+                "SELECT 2"
+            ]
+        );
+    }
+
+    #[test]
     fn computes_timing_stats() {
         assert_eq!(compute_timing_stats(&[]), (None, None, None));
         let (med, min, mean) = compute_timing_stats(&[30.0, 10.0, 20.0]);
         assert_eq!(med, Some(20.0));
         assert_eq!(min, Some(10.0));
         assert_eq!(mean, Some(20.0));
+
+        let (med_even, min_even, mean_even) = compute_timing_stats(&[40.0, 10.0, 30.0, 20.0]);
+        assert_eq!(med_even, Some(25.0));
+        assert_eq!(min_even, Some(10.0));
+        assert_eq!(mean_even, Some(25.0));
+    }
+
+    #[test]
+    fn writes_json_to_bare_relative_filename() {
+        let dir = std::env::temp_dir().join(format!(
+            "bench-common-bare-output-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let prev_dir = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let res = write_json_or_stdout(&serde_json::json!({"ok": true}), Some(Path::new("report.json")));
+        std::env::set_current_dir(&prev_dir).unwrap();
+
+        res.unwrap();
+        let written = fs::read_to_string(dir.join("report.json")).unwrap();
+        assert!(written.contains("\"ok\": true"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

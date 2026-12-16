@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use arrow::array::{ArrayRef, RecordBatch};
-use arrow::compute::cast;
+use arrow::compute::{CastOptions, cast_with_options};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use bench_common::{ConvertReport, FileStat, collect_parquet_files, write_json_or_stdout};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -20,6 +20,30 @@ use vortex_btrblocks::{BtrBlocksCompressorBuilder, SchemeExt};
 
 use crate::Format;
 
+fn transform_field(field: &Field) -> Field {
+    Field::new(
+        field.name(),
+        transform_data_type(field.data_type()),
+        field.is_nullable(),
+    )
+    .with_metadata(field.metadata().clone())
+}
+
+fn transform_data_type(dt: &DataType) -> DataType {
+    match dt {
+        DataType::Binary => DataType::Utf8,
+        DataType::LargeBinary => DataType::LargeUtf8,
+        DataType::BinaryView => DataType::Utf8View,
+        DataType::Struct(fields) => {
+            DataType::Struct(fields.iter().map(|f| Arc::new(transform_field(f))).collect())
+        }
+        DataType::List(field) => DataType::List(Arc::new(transform_field(field))),
+        DataType::LargeList(field) => DataType::LargeList(Arc::new(transform_field(field))),
+        DataType::Map(field, sorted) => DataType::Map(Arc::new(transform_field(field)), *sorted),
+        other => other.clone(),
+    }
+}
+
 fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     if !binary_as_string {
         return Arc::new(schema.clone());
@@ -27,13 +51,7 @@ fn transform_schema(schema: &Schema, binary_as_string: bool) -> SchemaRef {
     let fields: Vec<Arc<Field>> = schema
         .fields()
         .iter()
-        .map(|f| {
-            let dt = match f.data_type() {
-                DataType::Binary | DataType::LargeBinary | DataType::BinaryView => DataType::Utf8,
-                other => other.clone(),
-            };
-            Arc::new(Field::new(f.name(), dt, f.is_nullable()).with_metadata(f.metadata().clone()))
-        })
+        .map(|f| Arc::new(transform_field(f)))
         .collect();
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
@@ -46,10 +64,14 @@ fn transform_batch(
     if !binary_as_string {
         return Ok(batch);
     }
+    let cast_opts = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
     let mut cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
     for (col, field) in batch.columns().iter().zip(target_schema.fields()) {
         if col.data_type() != field.data_type() {
-            cols.push(cast(col, field.data_type())?);
+            cols.push(cast_with_options(col, field.data_type(), &cast_opts)?);
         } else {
             cols.push(col.clone());
         }
@@ -63,7 +85,9 @@ async fn convert_one_file(
     format: Format,
     binary_as_string: bool,
 ) -> Result<()> {
-    if let Some(parent) = dst.parent() {
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
 

@@ -253,7 +253,7 @@ impl PagePruningAccessPlanFilter {
                 self.predicates
                     .iter()
                     .map(|predicate| {
-                        let inverted = build_inverted_predicate(predicate, arrow_schema)?;
+                        let inverted = build_inverted_predicate(predicate)?;
                         inverted
                             .required_columns()
                             .single_column()
@@ -303,13 +303,9 @@ impl PagePruningAccessPlanFilter {
             // The selection for this particular row group
             let mut overall_selection = None;
 
-            let total_pages_in_group = parquet_metadata
-                .page_index()
-                .and_then(|page_index| page_index.offset_index(row_group_index, 0))
-                .map_or(0, |offset_index| offset_index.page_locations().len());
+            let mut total_pages_in_group: Option<usize> = None;
             // stores the indexes of the matched pages
             matched_pages_in_group.clear();
-            matched_pages_in_group.extend(0..total_pages_in_group);
 
             for predicate in page_index_predicates {
                 let selection = prune_pages_for_predicate(
@@ -332,10 +328,19 @@ impl PagePruningAccessPlanFilter {
                     predicate.predicate_expr(),
                 );
 
-                matched_pages_indexes.clear();
-                matched_pages_indexes
-                    .extend(pages.into_iter().enumerate().filter(|x| x.1).map(|x| x.0));
-                matched_pages_in_group.retain(|x| matched_pages_indexes.contains(x));
+                if total_pages_in_group.is_none() {
+                    total_pages_in_group = Some(pages.len());
+                    matched_pages_in_group.extend(
+                        pages.into_iter().enumerate().filter(|x| x.1).map(|x| x.0),
+                    );
+                } else {
+                    matched_pages_indexes.clear();
+                    matched_pages_indexes.extend(
+                        pages.into_iter().enumerate().filter(|x| x.1).map(|x| x.0),
+                    );
+                    matched_pages_in_group
+                        .retain(|x| matched_pages_indexes.contains(x));
+                }
 
                 overall_selection = update_selection(overall_selection, selection);
 
@@ -425,9 +430,17 @@ impl PagePruningAccessPlanFilter {
                 }
             }
 
-            let pages_matched = matched_pages_in_group.len();
-            total_pages_select += pages_matched;
-            total_pages_skip += total_pages_in_group - pages_matched;
+            if let Some(total_pages) = total_pages_in_group {
+                let pages_matched = matched_pages_in_group.len();
+                total_pages_select += pages_matched;
+                total_pages_skip += total_pages.saturating_sub(pages_matched);
+            } else {
+                let fallback_pages = parquet_metadata
+                    .page_index()
+                    .and_then(|page_index| page_index.offset_index(row_group_index, 0))
+                    .map_or(0, |offset_index| offset_index.page_locations().len());
+                total_pages_select += fallback_pages;
+            }
         }
 
         file_metrics.page_index_rows_pruned.add_pruned(total_skip);
@@ -762,22 +775,22 @@ impl<'a> PagesPruningStatistics<'a> {
 
     /// return the row counts in each data page, if possible.
     fn page_row_counts(&self) -> Option<Vec<usize>> {
-        let row_group_metadata = self
-            .row_group_metadatas
-            .get(self.row_group_index)
-            // fail fast/panic if row_group_index is out of bounds
-            .unwrap();
+        let row_group_metadata = self.row_group_metadatas.get(self.row_group_index)?;
 
-        let num_rows_in_row_group = row_group_metadata.num_rows() as usize;
+        let num_rows_in_row_group = usize::try_from(row_group_metadata.num_rows()).ok()?;
 
         let page_offsets = self.page_offsets;
+        if page_offsets.is_empty() {
+            return None;
+        }
         let mut vec = Vec::with_capacity(page_offsets.len());
-        page_offsets.windows(2).for_each(|x| {
-            let start = x[0].first_row_index as usize;
-            let end = x[1].first_row_index as usize;
-            vec.push(end - start);
-        });
-        vec.push(num_rows_in_row_group - page_offsets.last()?.first_row_index as usize);
+        for x in page_offsets.windows(2) {
+            let start = usize::try_from(x[0].first_row_index).ok()?;
+            let end = usize::try_from(x[1].first_row_index).ok()?;
+            vec.push(end.checked_sub(start)?);
+        }
+        let last_start = usize::try_from(page_offsets.last()?.first_row_index).ok()?;
+        vec.push(num_rows_in_row_group.checked_sub(last_start)?);
         Some(vec)
     }
 }

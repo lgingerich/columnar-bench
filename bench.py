@@ -37,6 +37,7 @@ RESULTS_DIR = ROOT / "results"
 QUERIES_DIR = ROOT / "queries"
 
 SUITES = ("tpch", "clickbench", "searchbench", "blockchain")
+TPCH_TABLES = ("customer", "lineitem", "nation", "orders", "part", "partsupp", "region", "supplier")
 PROFILES = ("release", "profiling", "debug")
 
 ALL_FORMATS = [
@@ -136,34 +137,46 @@ def run_cmd(
 
     proc = subprocess.Popen(cmd, cwd=cwd)
     next_beat = t0 + heartbeat_secs
-    while True:
-        ret = proc.poll()
-        if ret is not None:
-            elapsed = time.monotonic() - t0
-            if ret != 0:
-                raise subprocess.CalledProcessError(ret, cmd)
-            if watch_dir is not None:
-                sz = dir_size_bytes(watch_dir)
-                log_status(f"[done] {label} finished in {fmt_duration(elapsed)} ({fmt_bytes(sz)})")
-            else:
-                log_status(f"[done] {label} finished in {fmt_duration(elapsed)}")
-            return elapsed
-        now = time.monotonic()
-        if now >= next_beat:
-            elapsed = now - t0
-            if watch_dir is not None:
-                sz = dir_size_bytes(watch_dir)
-                log_status(
-                    f"[progress] {label} still running (elapsed {fmt_duration(elapsed)}, output {fmt_bytes(sz)})"
-                )
-            else:
-                log_status(f"[progress] {label} still running (elapsed {fmt_duration(elapsed)})")
-            next_beat = now + heartbeat_secs
-        time.sleep(0.5)
+    try:
+        while True:
+            ret = proc.poll()
+            if ret is not None:
+                elapsed = time.monotonic() - t0
+                if ret != 0:
+                    raise subprocess.CalledProcessError(ret, cmd)
+                if watch_dir is not None:
+                    sz = dir_size_bytes(watch_dir)
+                    log_status(f"[done] {label} finished in {fmt_duration(elapsed)} ({fmt_bytes(sz)})")
+                else:
+                    log_status(f"[done] {label} finished in {fmt_duration(elapsed)}")
+                return elapsed
+            now = time.monotonic()
+            if now >= next_beat:
+                elapsed = now - t0
+                if watch_dir is not None:
+                    sz = dir_size_bytes(watch_dir)
+                    log_status(
+                        f"[progress] {label} still running (elapsed {fmt_duration(elapsed)}, output {fmt_bytes(sz)})"
+                    )
+                else:
+                    log_status(f"[progress] {label} still running (elapsed {fmt_duration(elapsed)})")
+                next_beat = now + heartbeat_secs
+            time.sleep(0.5)
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        raise
 
 
 def parse_formats(raw: str) -> list[str]:
-    fmts = [f.strip() for f in raw.split(",") if f.strip()]
+    fmts = list(dict.fromkeys(f.strip() for f in raw.split(",") if f.strip()))
+    if not fmts:
+        raise SystemExit(f"No formats specified. Valid: {', '.join(ALL_FORMATS)}")
     for f in fmts:
         if f not in ALL_FORMATS:
             raise SystemExit(f"Unknown format '{f}'. Valid: {', '.join(ALL_FORMATS)}")
@@ -174,7 +187,7 @@ def dataset_tag(suite: str, sf: str, rows: int | None = None) -> str:
     if suite == "tpch":
         return f"tpch-sf{sf}"
     if suite == "searchbench":
-        n = rows or 100_000_000
+        n = rows if rows is not None else 100_000_000
         label = f"{n // 1_000_000}m" if n % 1_000_000 == 0 else str(n)
         return f"searchbench-{label}"
     if suite == "blockchain":
@@ -208,8 +221,10 @@ def cmd_build(args: argparse.Namespace) -> None:
 
 def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, bool]:
     if args.suite == "tpch":
-        expected_raw = raw_dir / "lineitem.parquet"
-        if not expected_raw.exists() or args.force:
+        if args.source:
+            return Path(args.source).resolve(), False
+        expected_raw = [raw_dir / f"{t}.parquet" for t in TPCH_TABLES]
+        if not all(p.exists() for p in expected_raw) or args.force:
             tpchgen = shutil.which("tpchgen-cli")
             if not tpchgen:
                 raise SystemExit(
@@ -284,7 +299,13 @@ def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, 
     hits = raw_dir / "hits.parquet"
     if not hits.exists() or args.force:
         print(f"Downloading ClickBench hits.parquet (~14 GB) to {hits}...", file=sys.stderr)
-        urllib.request.urlretrieve(CLICKBENCH_URL, hits)
+        tmp_hits = hits.with_name(hits.name + ".tmp")
+        try:
+            urllib.request.urlretrieve(CLICKBENCH_URL, tmp_hits)
+            os.replace(tmp_hits, hits)
+        except BaseException:
+            tmp_hits.unlink(missing_ok=True)
+            raise
     return hits, True
 
 
@@ -298,17 +319,18 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     src_path, binary_as_string = _prepare_raw_source(args, raw_dir)
 
     t_all = time.monotonic()
-    tasks: list[tuple[int, str, list[str], Path]] = []
+    tasks: list[tuple[int, str, list[str], Path, Path]] = []
     for idx, fmt in enumerate(fmts, 1):
         out_dir = base / fmt
         report_file = base / f"convert-{fmt}.json"
         if out_dir.exists() and report_file.exists() and not args.force:
             log_status(f"[{idx}/{len(fmts)}] [skip] {out_dir} already exists (use --force to reconvert)")
             continue
+        bin_path = ensure_runner_bin(fmt, args.profile)
         if out_dir.exists():
             shutil.rmtree(out_dir)
+        report_file.unlink(missing_ok=True)
 
-        bin_path = ensure_runner_bin(fmt, args.profile)
         cmd = [
             str(bin_path),
             "convert",
@@ -323,16 +345,22 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             cmd.extend(["--format", fmt])
         if binary_as_string:
             cmd.append("--binary-as-string")
-        tasks.append((idx, fmt, cmd, out_dir))
+        tasks.append((idx, fmt, cmd, out_dir, report_file))
 
     if tasks:
         max_workers = args.jobs if args.jobs and args.jobs > 0 else min(len(tasks), max(1, os.cpu_count() or 4))
         max_workers = min(max_workers, len(tasks))
 
-        def _run_one(task: tuple[int, str, list[str], Path]) -> str:
-            idx, fmt, cmd, out_dir = task
+        def _run_one(task: tuple[int, str, list[str], Path, Path]) -> str:
+            idx, fmt, cmd, out_dir, report_file = task
             log_status(f"=== [{idx}/{len(fmts)}] Preparing {tag} / {fmt} ===")
-            run_cmd(cmd, label=f"prepare {tag}/{fmt}", watch_dir=out_dir)
+            try:
+                run_cmd(cmd, label=f"prepare {tag}/{fmt}", watch_dir=out_dir)
+            except BaseException:
+                if out_dir.exists():
+                    shutil.rmtree(out_dir, ignore_errors=True)
+                report_file.unlink(missing_ok=True)
+                raise
             return fmt
 
         if max_workers == 1:
@@ -368,9 +396,12 @@ def cmd_run(args: argparse.Namespace) -> None:
     t_all = time.monotonic()
     for idx, fmt in enumerate(fmts, 1):
         data_dir = base / fmt
-        if not data_dir.exists():
+        report_file = base / f"convert-{fmt}.json"
+        if not data_dir.exists() or not report_file.exists():
             raise SystemExit(
-                f"Prepared data missing for {fmt}: {data_dir}. Run `python3 bench.py prepare {args.suite}` first."
+                f"Prepared data missing or incomplete for {fmt}: {data_dir} "
+                f"(expected both data dir and {report_file.name}). "
+                f"Run `python3 bench.py prepare {args.suite}` first."
             )
         bin_path = ensure_runner_bin(fmt, args.profile)
 
@@ -442,35 +473,63 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
 
     mismatches: list[str] = []
     totals = {fmt: 0.0 for fmt in fmts}
+    completed = {fmt: 0 for fmt in fmts}
     speedup_logs = {fmt: [] for fmt in fmts}
+    verified_q = 0
+    unverified_q = 0
 
     for qnum in all_q:
         row = f"Q{qnum:<7}"
         base_entry = by_fmt_q[baseline].get(qnum)
-        base_rows = base_entry.get("row_count") if base_entry else None
-        base_med = base_entry.get("median_ms") if base_entry else None
+        base_ok = bool(base_entry and not base_entry.get("error"))
+        base_rows = base_entry.get("row_count") if base_ok else None
+        base_med = base_entry.get("median_ms") if base_ok else None
+        query_verified = base_ok and base_rows is not None
 
         for fmt in fmts:
             entry = by_fmt_q[fmt].get(qnum)
             if not entry:
                 row += f"{'-':>18}"
+                query_verified = False
                 continue
             if entry.get("error"):
                 row += f"{'ERR':>18}"
+                query_verified = False
                 continue
-            med = entry["median_ms"]
-            totals[fmt] += med
-            if base_med and med > 0:
-                speedup_logs[fmt].append(math.log(base_med / med))
-            if base_rows is not None and entry.get("row_count") != base_rows:
+            entry_rows = entry.get("row_count")
+            if entry_rows is None:
+                query_verified = False
+            elif base_rows is not None and entry_rows != base_rows:
                 mismatches.append(
-                    f"Q{qnum}: {fmt} returned {entry.get('row_count')} rows vs {baseline} {base_rows}"
+                    f"Q{qnum}: {fmt} returned {entry_rows} rows vs {baseline} {base_rows}"
                 )
+            med = entry.get("median_ms")
+            if med is None:
+                row += f"{'-':>18}"
+                continue
+            totals[fmt] += med
+            completed[fmt] += 1
+            if base_med is not None and base_med > 0 and med > 0:
+                speedup_logs[fmt].append(math.log(base_med / med))
             row += f"{med:>17.2f}" + " "
         print(row)
+        if query_verified:
+            verified_q += 1
+        else:
+            unverified_q += 1
 
     print("-" * len(header))
-    tot_row = f"{'TOTAL':<8}" + "".join(f"{totals[f]:>17.2f} " for f in fmts)
+    total_q = len(all_q)
+    tot_cells = []
+    for f in fmts:
+        if completed[f] == 0:
+            tot_cells.append(f"{'-':>18}")
+        elif completed[f] < total_q:
+            cell = f"{totals[f]:.2f} ({completed[f]}/{total_q})"
+            tot_cells.append(f"{cell:>18}")
+        else:
+            tot_cells.append(f"{totals[f]:>17.2f} ")
+    tot_row = f"{'TOTAL':<8}" + "".join(tot_cells)
     print(tot_row)
 
     geo_row = f"{'GEOMEAN':<8}"
@@ -478,7 +537,11 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
         logs = speedup_logs[fmt]
         if logs:
             geo = math.exp(sum(logs) / len(logs))
-            geo_row += f"{geo:>16.2f}x "
+            if len(logs) < total_q:
+                cell = f"{geo:.2f}x ({len(logs)}/{total_q})"
+                geo_row += f"{cell:>18}"
+            else:
+                geo_row += f"{geo:>16.2f}x "
         else:
             geo_row += f"{'-':>18}"
     print(geo_row + f"  (speedup vs {baseline})")
@@ -487,8 +550,14 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
         print("\nWARNING: Row count mismatches detected:")
         for m in mismatches:
             print(f"  - {m}")
+        if unverified_q > 0:
+            print(f"({verified_q}/{total_q} queries fully verified; {unverified_q} skipped/errored/unverified.)")
+    elif total_q == 0:
+        print("\nNo queries found in reports.")
+    elif unverified_q > 0:
+        print(f"\nRow counts verified on {verified_q}/{total_q} queries ({unverified_q} skipped/errored/unverified).")
     else:
-        print("\nAll query row counts matched across formats.")
+        print(f"\nAll query row counts matched across formats ({verified_q}/{total_q} queries verified).")
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -504,6 +573,7 @@ def cmd_inspect(args: argparse.Namespace) -> None:
     tag = dataset_tag(args.suite, args.sf, args.rows)
     base = DATA_DIR / tag
     bin_path = ensure_runner_bin("vortex-frse", args.profile)
+    json_results: dict[str, object] = {}
     for fmt in vortex_fmts:
         data_dir = base / fmt
         if not data_dir.exists():
@@ -515,9 +585,15 @@ def cmd_inspect(args: argparse.Namespace) -> None:
             cmd.append("--all-columns")
         if args.json:
             cmd.append("--json")
-        subprocess.run(cmd, check=True)
-        if len(vortex_fmts) > 1 and not args.json:
-            print()
+        if args.json and len(vortex_fmts) > 1:
+            res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            json_results[fmt] = json.loads(res.stdout)
+        else:
+            subprocess.run(cmd, check=True)
+            if len(vortex_fmts) > 1 and not args.json:
+                print()
+    if args.json and len(vortex_fmts) > 1:
+        print(json.dumps(json_results, indent=2))
 
 
 def _add_dataset_args(

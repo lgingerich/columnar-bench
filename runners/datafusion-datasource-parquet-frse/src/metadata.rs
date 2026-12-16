@@ -15,11 +15,11 @@ use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use datafusion_common::encryption::FileDecryptionProperties;
 use datafusion_common::stats::Precision;
 use datafusion_common::{
-    ColumnStatistics, DataFusionError, HashMap, HashSet, Result, ScalarValue, Statistics,
+    ColumnStatistics, DataFusionError, HashSet, Result, ScalarValue, Statistics,
     internal_datafusion_err,
 };
 use datafusion_execution::cache::cache_manager::{
-    CachedFileMetadataEntry, FileMetadata, FileMetadataCache,
+    CachedFileMetadataEntry, FileMetadataCache,
 };
 use datafusion_functions_aggregate_common::min_max::{MaxAccumulator, MinAccumulator};
 use datafusion_physical_expr::expressions::Column;
@@ -30,7 +30,7 @@ use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore};
 use parquet::DecodeResult;
 use parquet::arrow::arrow_reader::statistics::StatisticsConverter;
-use parquet::arrow::parquet_to_arrow_schema;
+use parquet::arrow::{ArrowSchemaConverter, parquet_to_arrow_schema};
 use parquet::basic::{ColumnOrder, SortOrder, Type as PhysicalType};
 use parquet::file::metadata::{
     PageIndexPolicy, ParquetMetaData, ParquetMetaDataPushDecoder, ParquetMetaDataReader,
@@ -38,7 +38,6 @@ use parquet::file::metadata::{
 };
 use parquet::file::statistics::Statistics as ParquetStatistics;
 use parquet::schema::types::{ColumnDescriptor, SchemaDescriptor};
-use std::any::Any;
 use std::sync::Arc;
 
 /// Minimum fraction of row groups that must report NDV statistics for the
@@ -283,9 +282,13 @@ impl<'a> DFParquetMetadata<'a> {
             {
                 return Ok(cached_metadata);
             }
-            let metadata =
-                Self::load_page_index(self.store, self.object_meta, cached_metadata)
-                    .await?;
+            let metadata = Self::load_page_index(
+                self.store,
+                self.object_meta,
+                cached_metadata,
+                page_index_policy,
+            )
+            .await?;
             if cache_metadata {
                 self.cache_metadata(Arc::clone(&metadata))?;
             }
@@ -408,6 +411,7 @@ impl<'a> DFParquetMetadata<'a> {
         store: &dyn ObjectStore,
         object_meta: &ObjectMeta,
         metadata: Arc<ParquetMetaData>,
+        page_index_policy: PageIndexPolicy,
     ) -> Result<Arc<ParquetMetaData>> {
         if metadata
             .page_index()
@@ -418,7 +422,7 @@ impl<'a> DFParquetMetadata<'a> {
         let metadata =
             Arc::try_unwrap(metadata).unwrap_or_else(|shared| (*shared).clone());
         let mut reader = ParquetMetaDataReader::new_with_metadata(metadata)
-            .with_page_index_policy(PageIndexPolicy::Optional);
+            .with_page_index_policy(page_index_policy);
         let fetch = ObjectStoreFetch::new(store, object_meta);
         reader
             .load_page_index(fetch)
@@ -1086,43 +1090,15 @@ fn has_any_exact_match(
     Some(combined_mask.has_true())
 }
 
-/// Wrapper to implement [`FileMetadata`] for [`ParquetMetaData`].
-pub struct CachedParquetMetaData(Arc<ParquetMetaData>);
-
-impl CachedParquetMetaData {
-    pub fn new(metadata: Arc<ParquetMetaData>) -> Self {
-        Self(metadata)
-    }
-
-    pub fn parquet_metadata(&self) -> &Arc<ParquetMetaData> {
-        &self.0
-    }
-}
-
-impl FileMetadata for CachedParquetMetaData {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn memory_size(&self) -> usize {
-        self.0.memory_size()
-    }
-
-    fn extra_info(&self) -> HashMap<String, String> {
-        let page_index = self
-            .0
-            .page_index()
-            .is_some_and(|page_index| page_index.is_complete());
-        HashMap::from([("page_index".to_owned(), page_index.to_string())])
-    }
-}
+pub use crate::reader::CachedParquetMetaData;
 
 /// Convert a [`PhysicalSortExpr`] to a Parquet [`SortingColumn`].
 ///
 /// Returns `Ok(None)` if the referenced column is not in `writer_schema`, such as a
-/// hive partition column that is removed before writing the Parquet file. Returns
-/// `Err` if the expression is not a simple column reference or references a column
-/// outside `input_schema`.
+/// hive partition column that is removed before writing the Parquet file, or if the
+/// column is a nested type without a single top-level Parquet leaf. Returns `Err` if
+/// the expression is not a simple column reference or references a column outside
+/// `input_schema`.
 pub(crate) fn sort_expr_to_sorting_column(
     sort_expr: &PhysicalSortExpr,
     input_schema: &Schema,
@@ -1144,14 +1120,29 @@ pub(crate) fn sort_expr_to_sorting_column(
             input_schema.fields().len()
         )
     })?;
-    let Some((writer_index, _)) = writer_schema.column_with_name(input_field.name())
+    let Some((_, writer_field)) = writer_schema.column_with_name(input_field.name())
     else {
         return Ok(None);
     };
 
-    let column_idx: i32 = writer_index.try_into().map_err(|_| {
+    if writer_field.data_type().is_nested() {
+        return Ok(None);
+    }
+
+    let Ok(parquet_schema) = ArrowSchemaConverter::new().convert(writer_schema) else {
+        return Ok(None);
+    };
+
+    let Some(parquet_col_idx) = parquet_schema.columns().iter().position(|col| {
+        let parts = col.path().parts();
+        parts.len() == 1 && parts[0].as_str() == input_field.name().as_str()
+    }) else {
+        return Ok(None);
+    };
+
+    let column_idx: i32 = parquet_col_idx.try_into().map_err(|_| {
         DataFusionError::Plan(format!(
-            "Column index {writer_index} is too large to be represented as i32"
+            "Column index {parquet_col_idx} is too large to be represented as i32"
         ))
     })?;
 
@@ -1183,8 +1174,9 @@ pub(crate) fn lex_ordering_to_sorting_columns(
 
 /// Extracts ordering information from Parquet metadata.
 ///
-/// This function reads the sorting_columns from the first row group's metadata
-/// and converts them into a [`LexOrdering`] that can be used by the query engine.
+/// Parquet `sorting_columns` only guarantees ordering within each row group, not
+/// across row groups. Therefore, file-level ordering is only inferred when the file
+/// contains a single row group.
 ///
 /// # Arguments
 /// * `metadata` - The Parquet metadata containing sorting_columns information
@@ -1197,8 +1189,13 @@ pub fn ordering_from_parquet_metadata(
     metadata: &ParquetMetaData,
     schema: &SchemaRef,
 ) -> Result<Option<LexOrdering>> {
-    // Get the sorting columns from the first row group metadata.
-    // If no row groups exist or no sorting columns are specified, return None.
+    // Parquet sorting_columns only guarantees intra-row-group ordering, so
+    // multi-row-group files cannot be assumed to be globally sorted without
+    // cross-row-group monotonicity proofs.
+    if metadata.num_row_groups() != 1 {
+        return Ok(None);
+    }
+
     let sorting_columns = metadata
         .row_groups()
         .first()
@@ -1222,6 +1219,9 @@ pub fn ordering_from_parquet_metadata(
 }
 
 /// Converts Parquet sorting columns to physical sort expressions.
+///
+/// Stops at the first sorting column that is out of bounds, nested, or missing
+/// from `arrow_schema` so that only a valid leading sort prefix is returned.
 fn sorting_columns_to_physical_exprs(
     sorting_columns: &[SortingColumn],
     parquet_schema: &SchemaDescriptor,
@@ -1229,23 +1229,33 @@ fn sorting_columns_to_physical_exprs(
 ) -> Vec<PhysicalSortExpr> {
     use arrow::compute::SortOptions;
 
-    sorting_columns
-        .iter()
-        .filter_map(|sc| {
-            let parquet_column = parquet_schema.column(sc.column_idx as usize);
-            let name = parquet_column.name();
+    let mut exprs = Vec::with_capacity(sorting_columns.len());
+    for sc in sorting_columns {
+        let Ok(col_idx) = usize::try_from(sc.column_idx) else {
+            break;
+        };
+        if col_idx >= parquet_schema.num_columns() {
+            break;
+        }
+        let parquet_column = parquet_schema.column(col_idx);
+        if parquet_column.path().parts().len() != 1 {
+            break;
+        }
+        let name = parquet_column.name();
 
-            // Find the column in the arrow schema
-            let (index, _) = arrow_schema.column_with_name(name)?;
+        // Find the column in the arrow schema
+        let Some((index, _)) = arrow_schema.column_with_name(name) else {
+            break;
+        };
 
-            let expr = Arc::new(Column::new(name, index));
-            let options = SortOptions {
-                descending: sc.descending,
-                nulls_first: sc.nulls_first,
-            };
-            Some(PhysicalSortExpr::new(expr, options))
-        })
-        .collect()
+        let expr = Arc::new(Column::new(name, index));
+        let options = SortOptions {
+            descending: sc.descending,
+            nulls_first: sc.nulls_first,
+        };
+        exprs.push(PhysicalSortExpr::new(expr, options));
+    }
+    exprs
 }
 
 #[cfg(test)]

@@ -654,11 +654,12 @@ impl ParquetAccessPlan {
             let selection = match access {
                 RowGroupAccess::Skip => continue,
                 RowGroupAccess::Scan => {
-                    // Preserve strip_empty_row_groups behavior: without an
-                    // overall selection it returned the scan list unchanged;
-                    // with one it dropped every group selecting zero rows,
-                    // including zero-row Scan groups.
-                    if has_row_selection && row_group_meta_data[index].num_rows() == 0 {
+                    // Skip zero-row row groups unconditionally: arrow-rs silently
+                    // skips empty row groups without handing back a reader, so
+                    // keeping a zero-row Scan group can leak an empty RowFilter
+                    // (for a fully_matched 0-row RG) into the next RG or misalign
+                    // `rg_plan`.
+                    if row_group_meta_data[index].num_rows() == 0 {
                         continue;
                     }
                     None
@@ -795,12 +796,9 @@ impl PreparedAccessPlan {
                 break;
             }
 
-            // From here, any `StatisticsConverter` / stats read / sort
-            // failure is unexpected — the column exists in the file
-            // schema, so building the converter and pulling typed mins
-            // should succeed on any well-formed parquet file. Trip a
-            // `debug_assert!` so CI catches regressions, but stay graceful
-            // in release so a single odd file can't take down a scan.
+            // Nested or unsortable columns (e.g. Map/Struct) can legitimately
+            // appear in `ORDER BY`; degrade gracefully by stopping the prefix
+            // walk (or skipping reorder if it is the leading sort column).
             let converter = match StatisticsConverter::try_new(
                 column.name(),
                 arrow_schema,
@@ -808,8 +806,7 @@ impl PreparedAccessPlan {
             ) {
                 Ok(c) => c,
                 Err(e) => {
-                    debug_assert!(
-                        false,
+                    debug!(
                         "RG reorder: cannot create stats converter for `{}`: {e}",
                         column.name(),
                     );
@@ -823,8 +820,7 @@ impl PreparedAccessPlan {
             let stat_mins = match converter.row_group_mins(rg_metadata.iter().copied()) {
                 Ok(vals) => vals,
                 Err(e) => {
-                    debug_assert!(
-                        false,
+                    debug!(
                         "RG reorder: cannot get min values for `{}`: {e}",
                         column.name(),
                     );
@@ -857,7 +853,7 @@ impl PreparedAccessPlan {
         {
             Ok(indices) => indices,
             Err(e) => {
-                debug_assert!(false, "RG reorder: arrow lexsort_to_indices failed: {e}");
+                debug!("RG reorder: arrow lexsort_to_indices failed: {e}");
                 return Ok(self);
             }
         };
