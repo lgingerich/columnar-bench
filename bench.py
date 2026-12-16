@@ -54,6 +54,8 @@ ALL_FORMATS = [
     "lance",
 ]
 
+VORTEX_FORMATS = ("vortex", "vortex-frse")
+
 PARQUET_RUNNER_DIR = ROOT / "runners" / "df-parquet"
 VORTEX_RUNNER_DIR = ROOT / "runners" / "df-vortex"
 LANCE_RUNNER_DIR = ROOT / "runners" / "df-lance"
@@ -105,12 +107,17 @@ def dir_size_bytes(path: Path) -> int:
     return total
 
 
-def runner_bin(fmt: str, profile: str = "release") -> Path:
+def runner_spec(fmt: str) -> tuple[str, Path]:
     if fmt == "lance":
-        return LANCE_RUNNER_DIR / "target" / profile / "df-lance"
-    if fmt in ("vortex", "vortex-frse"):
-        return VORTEX_RUNNER_DIR / "target" / profile / "df-vortex"
-    return PARQUET_RUNNER_DIR / "target" / profile / "df-parquet"
+        return "df-lance", LANCE_RUNNER_DIR
+    if fmt in VORTEX_FORMATS:
+        return "df-vortex", VORTEX_RUNNER_DIR
+    return "df-parquet", PARQUET_RUNNER_DIR
+
+
+def runner_bin(fmt: str, profile: str = "release") -> Path:
+    name, runner_dir = runner_spec(fmt)
+    return runner_dir / "target" / profile / name
 
 
 def ensure_runner_bin(fmt: str, profile: str = "release") -> Path:
@@ -205,12 +212,12 @@ def cmd_build(args: argparse.Namespace) -> None:
         profile_flag = []
 
     targets: list[tuple[str, Path]] = []
-    if any(f.startswith("parquet-") for f in fmts):
-        targets.append(("df-parquet", PARQUET_RUNNER_DIR))
-    if any(f in ("vortex", "vortex-frse") for f in fmts):
-        targets.append(("df-vortex", VORTEX_RUNNER_DIR))
-    if "lance" in fmts:
-        targets.append(("df-lance", LANCE_RUNNER_DIR))
+    seen_targets: set[str] = set()
+    for f in fmts:
+        name, runner_dir = runner_spec(f)
+        if name not in seen_targets:
+            seen_targets.add(name)
+            targets.append((name, runner_dir))
 
     t_all = time.monotonic()
     for idx, (name, cwd) in enumerate(targets, 1):
@@ -220,9 +227,11 @@ def cmd_build(args: argparse.Namespace) -> None:
 
 
 def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, bool]:
+    binary_as_string = args.suite == "clickbench"
+    if args.source:
+        return Path(args.source).resolve(), binary_as_string
+
     if args.suite == "tpch":
-        if args.source:
-            return Path(args.source).resolve(), False
         expected_raw = [raw_dir / f"{t}.parquet" for t in TPCH_TABLES]
         if not all(p.exists() for p in expected_raw) or args.force:
             tpchgen = shutil.which("tpchgen-cli")
@@ -241,11 +250,9 @@ def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, 
                     str(raw_dir),
                 ]
             )
-        return raw_dir, False
+        return raw_dir, binary_as_string
 
     if args.suite == "searchbench":
-        if args.source:
-            return Path(args.source).resolve(), False
         hits = raw_dir / "hits.parquet"
         if not hits.exists() or args.force:
             slicer = ROOT / "scripts" / "slice_parquet.py"
@@ -266,11 +273,9 @@ def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, 
                     str(hits),
                 ]
             )
-        return hits, False
+        return hits, binary_as_string
 
     if args.suite == "blockchain":
-        if args.source:
-            return Path(args.source).resolve(), False
         expected = [raw_dir / f"{t}.parquet" for t in ("blocks", "transactions", "logs")]
         if not all(p.exists() for p in expected) or args.force:
             fetcher = ROOT / "scripts" / "fetch_blockchain.py"
@@ -291,11 +296,9 @@ def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, 
                     *(["--force"] if args.force else []),
                 ]
             )
-        return raw_dir, False
+        return raw_dir, binary_as_string
 
     # clickbench
-    if args.source:
-        return Path(args.source).resolve(), True
     hits = raw_dir / "hits.parquet"
     if not hits.exists() or args.force:
         print(f"Downloading ClickBench hits.parquet (~14 GB) to {hits}...", file=sys.stderr)
@@ -306,7 +309,7 @@ def _prepare_raw_source(args: argparse.Namespace, raw_dir: Path) -> tuple[Path, 
         except BaseException:
             tmp_hits.unlink(missing_ok=True)
             raise
-    return hits, True
+    return hits, binary_as_string
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
@@ -453,21 +456,26 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
     baseline = "parquet-zstd" if "parquet-zstd" in reports else fmts[0]
     base_bytes = reports[baseline]["data_bytes"]
 
+    name_w = max(20, max(len(f) for f in fmts) + 2)
+    vs_label = f"vs {baseline}"
+    vs_w = max(14, len(vs_label) + 2)
     print(f"\n=== Storage Size ({results_dir.name}) ===")
-    print(f"{'Format':<20} {'Size':>12} {'vs ' + baseline:>14}")
-    print("-" * 48)
+    size_header = f"{'Format':<{name_w}} {'Size':>12} {vs_label:>{vs_w}}"
+    print(size_header)
+    print("-" * len(size_header))
     for fmt in fmts:
         sz = reports[fmt]["data_bytes"]
         ratio = (sz / base_bytes) if base_bytes else 0.0
-        print(f"{fmt:<20} {fmt_bytes(sz):>12} {ratio:>13.2f}x")
+        print(f"{fmt:<{name_w}} {fmt_bytes(sz):>12} {ratio:>{vs_w - 1}.2f}x")
 
     all_q = sorted({q["query"] for r in reports.values() for q in r["queries"]})
     by_fmt_q = {
         fmt: {q["query"]: q for q in reports[fmt]["queries"]} for fmt in fmts
     }
 
+    col_w = max(18, max(len(f) for f in fmts) + 2)
     print(f"\n=== Query Median Latency (ms) ===")
-    header = f"{'Query':<8}" + "".join(f"{fmt:>18}" for fmt in fmts)
+    header = f"{'Query':<8}" + "".join(f"{fmt:>{col_w}}" for fmt in fmts)
     print(header)
     print("-" * len(header))
 
@@ -489,11 +497,11 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
         for fmt in fmts:
             entry = by_fmt_q[fmt].get(qnum)
             if not entry:
-                row += f"{'-':>18}"
+                row += f"{'-':>{col_w}}"
                 query_verified = False
                 continue
             if entry.get("error"):
-                row += f"{'ERR':>18}"
+                row += f"{'ERR':>{col_w}}"
                 query_verified = False
                 continue
             entry_rows = entry.get("row_count")
@@ -505,13 +513,13 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
                 )
             med = entry.get("median_ms")
             if med is None:
-                row += f"{'-':>18}"
+                row += f"{'-':>{col_w}}"
                 continue
             totals[fmt] += med
             completed[fmt] += 1
             if base_med is not None and base_med > 0 and med > 0:
                 speedup_logs[fmt].append(math.log(base_med / med))
-            row += f"{med:>17.2f}" + " "
+            row += f"{med:>{col_w - 1}.2f} "
         print(row)
         if query_verified:
             verified_q += 1
@@ -523,12 +531,12 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
     tot_cells = []
     for f in fmts:
         if completed[f] == 0:
-            tot_cells.append(f"{'-':>18}")
+            tot_cells.append(f"{'-':>{col_w}}")
         elif completed[f] < total_q:
             cell = f"{totals[f]:.2f} ({completed[f]}/{total_q})"
-            tot_cells.append(f"{cell:>18}")
+            tot_cells.append(f"{cell:>{col_w}}")
         else:
-            tot_cells.append(f"{totals[f]:>17.2f} ")
+            tot_cells.append(f"{totals[f]:>{col_w - 1}.2f} ")
     tot_row = f"{'TOTAL':<8}" + "".join(tot_cells)
     print(tot_row)
 
@@ -539,11 +547,11 @@ def print_report(results_dir: Path, formats: list[str] | None = None) -> None:
             geo = math.exp(sum(logs) / len(logs))
             if len(logs) < total_q:
                 cell = f"{geo:.2f}x ({len(logs)}/{total_q})"
-                geo_row += f"{cell:>18}"
+                geo_row += f"{cell:>{col_w}}"
             else:
-                geo_row += f"{geo:>16.2f}x "
+                geo_row += f"{geo:>{col_w - 2}.2f}x "
         else:
-            geo_row += f"{'-':>18}"
+            geo_row += f"{'-':>{col_w}}"
     print(geo_row + f"  (speedup vs {baseline})")
 
     if mismatches:
@@ -567,7 +575,7 @@ def cmd_report(args: argparse.Namespace) -> None:
 
 def cmd_inspect(args: argparse.Namespace) -> None:
     fmts = parse_formats(args.formats)
-    vortex_fmts = [f for f in fmts if f in ("vortex", "vortex-frse")]
+    vortex_fmts = [f for f in fmts if f in VORTEX_FORMATS]
     if not vortex_fmts:
         raise SystemExit("inspect only supports Vortex formats (vortex, vortex-frse)")
     tag = dataset_tag(args.suite, args.sf, args.rows)
