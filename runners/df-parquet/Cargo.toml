@@ -9,6 +9,7 @@ arrow = { version = "60.2.0", features = ["chrono-tz"] }
 bench-common = { path = "../bench-common" }
 clap = { version = "4", features = ["derive"] }
 datafusion = "56.0"
+datafusion-datasource-parquet = "56.0"
 parquet = { version = "60.2.0", features = ["arrow", "zstd", "snap"] }
 tokio = { version = "1", features = ["full"] }
 
@@ -29,6 +30,7 @@ arrow-schema = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-
 arrow-select = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-select" }
 arrow-string = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-string" }
 parquet = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/parquet" }
+datafusion-datasource-parquet = { path = "../datafusion-datasource-parquet-frse" }
 
 [profile.release]
 lto = "thin"

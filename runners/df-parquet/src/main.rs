@@ -48,8 +48,11 @@ enum Commands {
         #[arg(long, value_enum)]
         format: Format,
         /// Enable Parquet filter pushdown & reordering (default: true)
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         pushdown: bool,
+        /// Enable compressed-domain FRSE predicate pushdown (default: true)
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        encoded_pushdown: bool,
         #[command(flatten)]
         common: CommonBenchArgs,
     },
@@ -65,6 +68,14 @@ enum Format {
     FrseZstd,
     #[value(name = "parquet-frse-hybrid")]
     FrseHybrid,
+    #[value(name = "parquet-fsst")]
+    Fsst,
+    #[value(name = "parquet-fsst-hybrid")]
+    FsstHybrid,
+    #[value(name = "parquet-onpair")]
+    OnPair,
+    #[value(name = "parquet-onpair-hybrid")]
+    OnPairHybrid,
 }
 
 impl Format {
@@ -74,6 +85,10 @@ impl Format {
             Format::Frse => "parquet-frse",
             Format::FrseZstd => "parquet-frse-zstd",
             Format::FrseHybrid => "parquet-frse-hybrid",
+            Format::Fsst => "parquet-fsst",
+            Format::FsstHybrid => "parquet-fsst-hybrid",
+            Format::OnPair => "parquet-onpair",
+            Format::OnPairHybrid => "parquet-onpair-hybrid",
         }
     }
 }
@@ -92,8 +107,9 @@ async fn main() -> Result<()> {
         Commands::Bench {
             format,
             pushdown,
+            encoded_pushdown,
             common,
-        } => run_bench(format, pushdown, common).await,
+        } => run_bench(format, pushdown, encoded_pushdown, common).await,
     }
 }
 
@@ -147,21 +163,41 @@ fn transform_batch(
 }
 
 fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
-    let (default_compression, frse_strings, frse_uncompressed) = match format {
-        Format::Zstd => (Compression::ZSTD(ZstdLevel::default()), false, false),
-        Format::Frse => (Compression::UNCOMPRESSED, true, false),
-        Format::FrseZstd => (Compression::ZSTD(ZstdLevel::default()), true, false),
-        Format::FrseHybrid => (Compression::ZSTD(ZstdLevel::default()), true, true),
+    let (default_compression, string_encoding, string_uncompressed) = match format {
+        Format::Zstd => (Compression::ZSTD(ZstdLevel::default()), None, false),
+        Format::Frse => (Compression::UNCOMPRESSED, Some(Encoding::FRSE), false),
+        Format::FrseZstd => (
+            Compression::ZSTD(ZstdLevel::default()),
+            Some(Encoding::FRSE),
+            false,
+        ),
+        Format::FrseHybrid => (
+            Compression::ZSTD(ZstdLevel::default()),
+            Some(Encoding::FRSE),
+            true,
+        ),
+        Format::Fsst => (Compression::UNCOMPRESSED, Some(Encoding::FSST), false),
+        Format::FsstHybrid => (
+            Compression::ZSTD(ZstdLevel::default()),
+            Some(Encoding::FSST),
+            true,
+        ),
+        Format::OnPair => (Compression::UNCOMPRESSED, Some(Encoding::ONPAIR), false),
+        Format::OnPairHybrid => (
+            Compression::ZSTD(ZstdLevel::default()),
+            Some(Encoding::ONPAIR),
+            true,
+        ),
     };
     let mut builder = WriterProperties::builder().set_compression(default_compression);
-    if frse_strings {
+    if let Some(encoding) = string_encoding {
         for field in schema.fields() {
             if is_string_or_binary(field.data_type()) {
                 let col = ColumnPath::from(field.name().as_str());
                 builder = builder
                     .set_column_dictionary_enabled(col.clone(), false)
-                    .set_column_encoding(col.clone(), Encoding::FRSE);
-                if frse_uncompressed {
+                    .set_column_encoding(col.clone(), encoding);
+                if string_uncompressed {
                     builder = builder.set_column_compression(col, Compression::UNCOMPRESSED);
                 }
             }
@@ -263,7 +299,13 @@ fn resolve_hits_target(data_dir: &Path) -> PathBuf {
     }
 }
 
-async fn run_bench(format: Format, pushdown: bool, args: CommonBenchArgs) -> Result<()> {
+async fn run_bench(
+    format: Format,
+    pushdown: bool,
+    encoded_pushdown: bool,
+    args: CommonBenchArgs,
+) -> Result<()> {
+    datafusion_datasource_parquet::set_encoded_pushdown(encoded_pushdown);
     let mut config = SessionConfig::new();
     if let Some(p) = args.partitions {
         config = config.with_target_partitions(p);

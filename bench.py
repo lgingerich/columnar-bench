@@ -5,7 +5,11 @@ Compares:
   - parquet-zstd        (Parquet + Zstd, dictionary enabled)
   - parquet-frse        (Parquet + UNCOMPRESSED, Encoding::FRSE on all string/binary cols)
   - parquet-frse-zstd   (Parquet + Zstd, Encoding::FRSE on all string/binary cols)
-  - parquet-frse-hybrid (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FRSE on string/binary cols)
+  - parquet-frse-hybrid   (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FRSE on string/binary cols)
+  - parquet-fsst          (Parquet + UNCOMPRESSED, Encoding::FSST on all string/binary cols)
+  - parquet-fsst-hybrid   (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::FSST on string/binary cols)
+  - parquet-onpair        (Parquet + UNCOMPRESSED, Encoding::ONPAIR on all string/binary cols)
+  - parquet-onpair-hybrid (Parquet + Zstd on non-string cols, UNCOMPRESSED Encoding::ONPAIR on string/binary cols)
   - vortex              (Local Vortex + scan_v2, FrseScheme excluded)
   - vortex-frse         (Local Vortex + scan_v2, vortex-frse enabled in BtrBlocks)
   - lance               (Lance v15.0)
@@ -40,6 +44,10 @@ ALL_FORMATS = [
     "parquet-frse",
     "parquet-frse-zstd",
     "parquet-frse-hybrid",
+    "parquet-fsst",
+    "parquet-fsst-hybrid",
+    "parquet-onpair",
+    "parquet-onpair-hybrid",
     "vortex",
     "vortex-frse",
     "lance",
@@ -388,6 +396,8 @@ def cmd_run(args: argparse.Namespace) -> None:
         ]
         if fmt != "lance":
             cmd.extend(["--format", fmt])
+        if fmt.startswith("parquet-") and args.encoded_pushdown is not None:
+            cmd.extend(["--encoded-pushdown", args.encoded_pushdown])
         if args.queries:
             cmd.extend(["--queries", args.queries])
         if args.partitions:
@@ -557,6 +567,12 @@ def main() -> None:
     p_run.add_argument("--warmup", type=int, default=1)
     p_run.add_argument("--iterations", type=int, default=3)
     p_run.add_argument("--partitions", type=int)
+    p_run.add_argument(
+        "--encoded-pushdown",
+        choices=("true", "false"),
+        default=None,
+        help="Override Parquet compressed-domain predicate pushdown (true/false)",
+    )
     p_run.add_argument("--results-dir")
     p_run.set_defaults(func=cmd_run)
 
