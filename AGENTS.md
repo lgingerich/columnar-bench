@@ -31,8 +31,9 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
    - `spotbench` exports `SPOTBENCH_INSTANCE_TYPE`, `SPOTBENCH_AZ`, `SPOTBENCH_REGION`, and `SPOTBENCH_INSTANCE_ID` automatically on every remote run.
 
 4. **Standard remote sweep (resumable & S3-backed):**
+   Always wrap `spotbench run` with `caffeinate -is` on macOS so idle sleep does not drop the SSH-over-SSM session:
    ```bash
-   AWS_PROFILE=spotbench spotbench run \
+   AWS_PROFILE=spotbench caffeinate -is spotbench run \
      --profile mem \
      --ttl 240 \
      --repos columnar-bench \
@@ -44,6 +45,6 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
    - Pass a subset of datasets (e.g. `tpch,blockchain` or `clickbench`) as the first arg for faster targeted sweeps.
    - `spotbench` automatically sets `CARGO_TARGET_DIR=/nvme/target`, `TMPDIR=/nvme/tmp`, `RUSTC_WRAPPER=sccache` (shared S3 cache), `mold`, and Graviton4 `target-cpu=neoverse-v2`.
 
-4. **Required reporting & teardown check:**
+5. **Required reporting & teardown check:**
    - `spotbench run` terminates the Spot instance immediately on completion or signal (backed by a 5-minute idle watchdog and 5-minute cloud reaper).
    - Always report back: benchmark metrics, collected artifact path, `instance_type`, `availability_zone`, `duration_seconds`, `estimated_cost_usd`, and `terminated: true` from the JSON receipt (if `terminated` is ever `false`, immediately run `AWS_PROFILE=spotbench spotbench kill <instance_id>`).
