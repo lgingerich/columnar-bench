@@ -16,7 +16,7 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
 ### Running `columnar-bench` via `spotbench`
 
 1. **Durable S3 Store (`s3://spotbench-cache-844072281796/`):**
-   - `datasets/<tag>/raw/` — permanent raw source Parquet files (`tpch-sf10`, `blockchain`, `searchbench-100m`, `clickbench`)
+   - `datasets/<tag>/raw/` — permanent raw source Parquet files (`tpch-sf10`, `blockchain`, `searchbench-100m`, `clickbench`, `jsonbench-10m`)
    - `datasets/<tag>/<format>/` + `convert-<format>.json` + `meta-<format>.txt` — permanent prepared format datasets, validated against `Cargo.lock` git SHAs (reused automatically when SHAs match; reconverted & uploaded when `frse`/`arrow-rs`/`vortex` change)
    - `bins/aarch64/<name>-<hash>` — prebuilt ARM64 release binaries (30-day expiry; ~2s pull vs. ~17m cold build)
    - `runs/<sweep_id>/` — permanent sweep archive (`experiments/`, `locks/`, `convert/`, live per-variant checkpointed `results/`, and final `summary.md`/CSVs/SVGs/`report.html`)
@@ -38,7 +38,7 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
      --repos columnar-bench \
      --collect /nvme/work/columnar-bench/results \
      --out ./spotbench-results/<sweep-id> \
-     -- bash experiments/run-all.sh tpch,blockchain,searchbench,clickbench <sweep-id>
+     -- bash experiments/run-all.sh tpch,blockchain,searchbench,clickbench,jsonbench <sweep-id>
    ```
    - `experiments/run-all.sh` automatically pulls/pushes prebuilt binaries, raw + prepared datasets, and live per-variant result checkpoints in S3. Re-running with the same `<sweep-id>` resumes cleanly after any Spot reclamation.
    - Pass a subset of datasets (e.g. `tpch,blockchain` or `clickbench`) as the first arg for faster targeted sweeps.

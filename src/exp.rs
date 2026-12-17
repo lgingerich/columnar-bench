@@ -48,7 +48,10 @@ impl DatasetSpec {
     }
 
     pub fn rows_val(&self) -> u64 {
-        self.rows.unwrap_or(100_000_000)
+        match self.suite {
+            Suite::Jsonbench => self.rows.unwrap_or(10_000_000),
+            _ => self.rows.unwrap_or(100_000_000),
+        }
     }
 
     pub fn tag(&self) -> String {
@@ -502,25 +505,40 @@ pub fn load_experiment(root: &Path, name: &str) -> Result<ExperimentSpec> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))
 }
 
-fn filter_datasets<'a>(
-    spec: &'a ExperimentSpec,
+fn filter_datasets(
+    spec: &ExperimentSpec,
     raw_filter: Option<&str>,
-) -> Result<Vec<&'a DatasetSpec>> {
+    rows_override: Option<u64>,
+) -> Result<Vec<DatasetSpec>> {
+    let apply_override = |d: &DatasetSpec| -> DatasetSpec {
+        let mut copy = d.clone();
+        if let Some(r) = rows_override
+            && matches!(copy.suite, Suite::Searchbench | Suite::Jsonbench)
+        {
+            copy.rows = Some(r);
+        }
+        copy
+    };
     let Some(raw) = raw_filter else {
-        return Ok(spec.datasets.iter().collect());
+        return Ok(spec.datasets.iter().map(apply_override).collect());
     };
     let wanted: BTreeSet<&str> = raw
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    let selected: Vec<&DatasetSpec> = spec
+    let selected: Vec<DatasetSpec> = spec
         .datasets
         .iter()
         .filter(|d| {
             let suite_str = suite_name(d.suite);
-            wanted.contains(suite_str) || wanted.contains(d.tag().as_str())
+            let orig_tag = d.tag();
+            let ov_tag = apply_override(d).tag();
+            wanted.contains(suite_str)
+                || wanted.contains(orig_tag.as_str())
+                || wanted.contains(ov_tag.as_str())
         })
+        .map(apply_override)
         .collect();
     if selected.is_empty() {
         let valid: Vec<String> = spec.datasets.iter().map(DatasetSpec::tag).collect();
@@ -565,6 +583,7 @@ fn suite_name(s: Suite) -> &'static str {
         Suite::Clickbench => "clickbench",
         Suite::Searchbench => "searchbench",
         Suite::Blockchain => "blockchain",
+        Suite::Jsonbench => "jsonbench",
     }
 }
 
@@ -573,6 +592,10 @@ fn resolve_existing_raw(data_dir: &Path, suite: Suite) -> Option<PathBuf> {
     if matches!(suite, Suite::Clickbench | Suite::Searchbench) {
         let hits = raw_dir.join("hits.parquet");
         return hits.exists().then_some(hits);
+    }
+    if suite == Suite::Jsonbench {
+        let bluesky = raw_dir.join("bluesky.parquet");
+        return bluesky.exists().then_some(bluesky);
     }
     if raw_dir.exists()
         && fs::read_dir(&raw_dir).ok()?.any(|e| {
@@ -585,17 +608,19 @@ fn resolve_existing_raw(data_dir: &Path, suite: Suite) -> Option<PathBuf> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_prepare(
     root: &Path,
     name: &str,
     dataset_filter: Option<&str>,
+    rows_override: Option<u64>,
     variant_filter: Option<&str>,
     force: bool,
     jobs: Option<usize>,
     profile: Profile,
 ) -> Result<()> {
     let spec = load_experiment(root, name)?;
-    let datasets = filter_datasets(&spec, dataset_filter)?;
+    let datasets = filter_datasets(&spec, dataset_filter, rows_override)?;
     let variants = filter_variants(&spec, variant_filter)?;
 
     let mut formats = Vec::new();
@@ -633,6 +658,7 @@ pub fn cmd_run(
     root: &Path,
     name: &str,
     dataset_filter: Option<&str>,
+    rows_override: Option<u64>,
     variant_filter: Option<&str>,
     queries: Option<&str>,
     force: bool,
@@ -642,7 +668,7 @@ pub fn cmd_run(
     profile: Profile,
 ) -> Result<()> {
     let spec = load_experiment(root, name)?;
-    let datasets = filter_datasets(&spec, dataset_filter)?;
+    let datasets = filter_datasets(&spec, dataset_filter, rows_override)?;
     let variants = filter_variants(&spec, variant_filter)?;
     let warmup = warmup_override.or(spec.defaults.warmup).unwrap_or(1);
     let iterations = iterations_override.or(spec.defaults.iterations).unwrap_or(3);
@@ -714,7 +740,7 @@ pub fn cmd_run(
             .join("partial");
         print_and_export_report(root, &spec, &datasets, &partial_root, false)
     } else {
-        cmd_report(root, name, dataset_filter)
+        cmd_report(root, name, dataset_filter, rows_override)
     }
 }
 
@@ -746,9 +772,14 @@ fn format_commas_2dp(v: f64) -> String {
     }
 }
 
-pub fn cmd_report(root: &Path, name: &str, dataset_filter: Option<&str>) -> Result<()> {
+pub fn cmd_report(
+    root: &Path,
+    name: &str,
+    dataset_filter: Option<&str>,
+    rows_override: Option<u64>,
+) -> Result<()> {
     let spec = load_experiment(root, name)?;
-    let datasets = filter_datasets(&spec, dataset_filter)?;
+    let datasets = filter_datasets(&spec, dataset_filter, rows_override)?;
     let results_root = root.join("results");
     print_and_export_report(root, &spec, &datasets, &results_root, true)
 }
@@ -756,7 +787,7 @@ pub fn cmd_report(root: &Path, name: &str, dataset_filter: Option<&str>) -> Resu
 fn print_and_export_report(
     root: &Path,
     spec: &ExperimentSpec,
-    datasets: &[&DatasetSpec],
+    datasets: &[DatasetSpec],
     results_root: &Path,
     write_exports: bool,
 ) -> Result<()> {

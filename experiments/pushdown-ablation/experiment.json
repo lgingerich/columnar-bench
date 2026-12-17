@@ -1,0 +1,22 @@
+{
+  "name": "pushdown-ablation",
+  "title": "Encoded Predicate Pushdown Ablation (ON vs OFF)",
+  "description": "Isolates the latency impact of compressed-domain string predicate pushdown on Parquet FRSE without duplicating any data files on disk.",
+  "baseline": "parquet-zstd",
+  "defaults": {
+    "warmup": 1,
+    "iterations": 3
+  },
+  "datasets": [
+    { "suite": "tpch", "sf": "10" },
+    { "suite": "blockchain" },
+    { "suite": "searchbench", "rows": 100000000 },
+    { "suite": "clickbench" },
+    { "suite": "jsonbench", "rows": 10000000 }
+  ],
+  "variants": [
+    { "id": "parquet-zstd",               "format": "parquet-zstd",        "label": "parquet-zstd" },
+    { "id": "parquet-frse-hybrid-nopush", "format": "parquet-frse-hybrid", "encoded_pushdown": false, "label": "frse-hybrid (pushdown OFF)" },
+    { "id": "parquet-frse-hybrid",        "format": "parquet-frse-hybrid", "encoded_pushdown": true,  "label": "frse-hybrid (pushdown ON)" }
+  ]
+}

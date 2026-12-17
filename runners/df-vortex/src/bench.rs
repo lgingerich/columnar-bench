@@ -62,6 +62,11 @@ pub(crate) async fn run(format: Format, args: CommonBenchArgs) -> Result<()> {
             let target = resolve_hits_target(&args.data_dir, "hits.vortex");
             register_vortex(&ctx, "hits", &target).await?;
         }
+        Suite::Jsonbench => {
+            let target = resolve_hits_target(&args.data_dir, "bluesky.vortex");
+            register_vortex(&ctx, "bluesky", &target).await?;
+            bench_common::register_json_functions!(&ctx);
+        }
     }
 
     run_and_report_suite(format.as_str(), "datafusion-56", &args, async |stmt| {

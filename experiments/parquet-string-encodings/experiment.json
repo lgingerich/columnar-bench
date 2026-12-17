@@ -1,0 +1,23 @@
+{
+  "name": "parquet-string-encodings",
+  "title": "Parquet String Codec Shootout (FRSE vs FSST vs OnPair)",
+  "description": "Apples-to-apples comparison of Parquet string encodings using hybrid compression (Zstd on non-string columns, uncompressed string columns) and DataFusion 56.",
+  "baseline": "parquet-zstd",
+  "defaults": {
+    "warmup": 1,
+    "iterations": 3
+  },
+  "datasets": [
+    { "suite": "tpch", "sf": "10" },
+    { "suite": "blockchain" },
+    { "suite": "searchbench", "rows": 100000000 },
+    { "suite": "clickbench" },
+    { "suite": "jsonbench", "rows": 10000000 }
+  ],
+  "variants": [
+    { "id": "parquet-zstd",          "format": "parquet-zstd",          "label": "parquet-zstd" },
+    { "id": "parquet-frse-hybrid",   "format": "parquet-frse-hybrid",   "label": "parquet-frse-hybrid" },
+    { "id": "parquet-fsst-hybrid",   "format": "parquet-fsst-hybrid",   "label": "parquet-fsst-hybrid" },
+    { "id": "parquet-onpair-hybrid", "format": "parquet-onpair-hybrid", "label": "parquet-onpair-hybrid" }
+  ]
+}

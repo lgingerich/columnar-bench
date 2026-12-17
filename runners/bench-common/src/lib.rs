@@ -1,10 +1,12 @@
+pub mod json;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const HITS_VIEW_DDL: &str = r#"CREATE VIEW hits AS
 SELECT * EXCEPT ("EventDate"),
@@ -13,13 +15,14 @@ FROM hits_raw"#;
 
 pub const HITS_VIEW_PASSTHROUGH_DDL: &str = "CREATE VIEW hits AS SELECT * FROM hits_raw";
 
-#[derive(Copy, Clone, Debug, ValueEnum, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Suite {
     Tpch,
     Clickbench,
     Searchbench,
     Blockchain,
+    Jsonbench,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -56,7 +59,7 @@ pub struct CommonBenchArgs {
     pub output: Option<PathBuf>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvertReport {
     pub format: String,
     pub input_bytes: u64,
@@ -65,14 +68,14 @@ pub struct ConvertReport {
     pub files: Vec<FileStat>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileStat {
     pub name: String,
     pub input_bytes: u64,
     pub output_bytes: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchReport {
     pub suite: Suite,
     pub format: String,
@@ -83,7 +86,7 @@ pub struct BenchReport {
     pub queries: Vec<QueryReport>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryReport {
     pub query: usize,
     pub times_ms: Vec<f64>,
@@ -626,6 +629,210 @@ macro_rules! register_clickbench_hits_view {
             $crate::HITS_VIEW_PASSTHROUGH_DDL
         };
         ctx.sql(ddl).await?.collect().await?;
+    }};
+}
+
+#[macro_export]
+macro_rules! register_json_functions {
+    ($ctx:expr) => {{
+        use ::std::sync::Arc;
+        use ::arrow::array::{
+            Array, Int64Builder, LargeStringArray, StringArray, StringBuilder, StringViewArray,
+        };
+        use ::arrow::datatypes::DataType;
+        use ::datafusion::common::{DataFusionError, Result as DfResult, ScalarValue};
+        use ::datafusion::logical_expr::{
+            ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
+        };
+
+        fn extract_path_keys(args: &[ColumnarValue]) -> DfResult<Vec<String>> {
+            if args.is_empty() {
+                return Err(DataFusionError::Execution(
+                    "json_get_* requires at least one path key argument".to_string(),
+                ));
+            }
+            let mut keys = Vec::with_capacity(args.len());
+            for arg in args {
+                match arg {
+                    ColumnarValue::Scalar(
+                        ScalarValue::Utf8(Some(s))
+                        | ScalarValue::LargeUtf8(Some(s))
+                        | ScalarValue::Utf8View(Some(s)),
+                    ) => keys.push(s.clone()),
+                    other => {
+                        return Err(DataFusionError::Execution(format!(
+                            "json_get_* path arguments must be non-null string literals, got {other:?}"
+                        )));
+                    }
+                }
+            }
+            Ok(keys)
+        }
+
+        fn eval_str_col<F>(arr: &dyn Array, mut f: F) -> DfResult<()>
+        where
+            F: FnMut(Option<&str>),
+        {
+            match arr.data_type() {
+                DataType::Utf8 => {
+                    let a = arr
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .ok_or_else(|| DataFusionError::Internal("expected StringArray".into()))?;
+                    for i in 0..a.len() {
+                        f(if a.is_null(i) { None } else { Some(a.value(i)) });
+                    }
+                }
+                DataType::LargeUtf8 => {
+                    let a = arr
+                        .as_any()
+                        .downcast_ref::<LargeStringArray>()
+                        .ok_or_else(|| {
+                            DataFusionError::Internal("expected LargeStringArray".into())
+                        })?;
+                    for i in 0..a.len() {
+                        f(if a.is_null(i) { None } else { Some(a.value(i)) });
+                    }
+                }
+                DataType::Utf8View => {
+                    let a = arr
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .ok_or_else(|| {
+                            DataFusionError::Internal("expected StringViewArray".into())
+                        })?;
+                    for i in 0..a.len() {
+                        f(if a.is_null(i) { None } else { Some(a.value(i)) });
+                    }
+                }
+                dt => {
+                    return Err(DataFusionError::Execution(format!(
+                        "json_get_* expects Utf8/LargeUtf8/Utf8View input, got {dt}"
+                    )));
+                }
+            }
+            Ok(())
+        }
+
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct JsonGetStrUdf {
+            signature: Signature,
+        }
+
+        impl JsonGetStrUdf {
+            fn new() -> Self {
+                Self {
+                    signature: Signature::variadic_any(Volatility::Immutable),
+                }
+            }
+        }
+
+        impl ScalarUDFImpl for JsonGetStrUdf {
+            fn name(&self) -> &str {
+                "json_get_str"
+            }
+
+            fn signature(&self) -> &Signature {
+                &self.signature
+            }
+
+            fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+                Ok(DataType::Utf8)
+            }
+
+            fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+                let keys = extract_path_keys(&args.args[1..])?;
+                let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                match &args.args[0] {
+                    ColumnarValue::Array(arr) => {
+                        let mut builder = StringBuilder::with_capacity(arr.len(), arr.len() * 24);
+                        eval_str_col(arr.as_ref(), |opt| match opt {
+                            Some(s) => match $crate::json::extract_json_str(s, &key_refs) {
+                                Some(v) => builder.append_value(v),
+                                None => builder.append_null(),
+                            },
+                            None => builder.append_null(),
+                        })?;
+                        Ok(ColumnarValue::Array(Arc::new(builder.finish())))
+                    }
+                    ColumnarValue::Scalar(
+                        ScalarValue::Utf8(opt)
+                        | ScalarValue::LargeUtf8(opt)
+                        | ScalarValue::Utf8View(opt),
+                    ) => {
+                        let out = opt
+                            .as_deref()
+                            .and_then(|s| $crate::json::extract_json_str(s, &key_refs));
+                        Ok(ColumnarValue::Scalar(ScalarValue::Utf8(out)))
+                    }
+                    other => Err(DataFusionError::Execution(format!(
+                        "json_get_str expects string input, got {other:?}"
+                    ))),
+                }
+            }
+        }
+
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct JsonGetIntUdf {
+            signature: Signature,
+        }
+
+        impl JsonGetIntUdf {
+            fn new() -> Self {
+                Self {
+                    signature: Signature::variadic_any(Volatility::Immutable),
+                }
+            }
+        }
+
+        impl ScalarUDFImpl for JsonGetIntUdf {
+            fn name(&self) -> &str {
+                "json_get_int"
+            }
+
+            fn signature(&self) -> &Signature {
+                &self.signature
+            }
+
+            fn return_type(&self, _arg_types: &[DataType]) -> DfResult<DataType> {
+                Ok(DataType::Int64)
+            }
+
+            fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
+                let keys = extract_path_keys(&args.args[1..])?;
+                let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                match &args.args[0] {
+                    ColumnarValue::Array(arr) => {
+                        let mut builder = Int64Builder::with_capacity(arr.len());
+                        eval_str_col(arr.as_ref(), |opt| match opt {
+                            Some(s) => match $crate::json::extract_json_int(s, &key_refs) {
+                                Some(v) => builder.append_value(v),
+                                None => builder.append_null(),
+                            },
+                            None => builder.append_null(),
+                        })?;
+                        Ok(ColumnarValue::Array(Arc::new(builder.finish())))
+                    }
+                    ColumnarValue::Scalar(
+                        ScalarValue::Utf8(opt)
+                        | ScalarValue::LargeUtf8(opt)
+                        | ScalarValue::Utf8View(opt),
+                    ) => {
+                        let out = opt
+                            .as_deref()
+                            .and_then(|s| $crate::json::extract_json_int(s, &key_refs));
+                        Ok(ColumnarValue::Scalar(ScalarValue::Int64(out)))
+                    }
+                    other => Err(DataFusionError::Execution(format!(
+                        "json_get_int expects string input, got {other:?}"
+                    ))),
+                }
+            }
+        }
+
+        let ctx = $ctx;
+        ctx.register_udf(ScalarUDF::from(JsonGetStrUdf::new()));
+        ctx.register_udf(ScalarUDF::from(JsonGetIntUdf::new()));
     }};
 }
 

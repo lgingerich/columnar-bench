@@ -65,6 +65,9 @@ enum Commands {
         /// Comma-separated suites or dataset tags (e.g. tpch,clickbench)
         #[arg(long)]
         datasets: Option<String>,
+        /// Override row count for row-capped suites (e.g. jsonbench, searchbench)
+        #[arg(long)]
+        rows: Option<u64>,
         /// Comma-separated variant IDs or formats
         #[arg(long)]
         variants: Option<String>,
@@ -84,6 +87,9 @@ enum Commands {
         /// Comma-separated suites or dataset tags (e.g. tpch,clickbench)
         #[arg(long)]
         datasets: Option<String>,
+        /// Override row count for row-capped suites (e.g. jsonbench, searchbench)
+        #[arg(long)]
+        rows: Option<u64>,
         /// Comma-separated variant IDs or formats
         #[arg(long)]
         variants: Option<String>,
@@ -109,6 +115,9 @@ enum Commands {
         /// Comma-separated suites or dataset tags (e.g. tpch,clickbench)
         #[arg(long)]
         datasets: Option<String>,
+        /// Override row count for row-capped suites (e.g. jsonbench, searchbench)
+        #[arg(long)]
+        rows: Option<u64>,
     },
 }
 
@@ -207,6 +216,16 @@ pub fn dataset_tag(suite: Suite, sf: &str, rows: Option<u64>) -> String {
         }
         Suite::Blockchain => "blockchain".to_string(),
         Suite::Clickbench => "clickbench".to_string(),
+        Suite::Jsonbench => {
+            let n = rows.unwrap_or(10_000_000);
+            if n % 1_000_000 == 0 {
+                format!("jsonbench-{}m", n / 1_000_000)
+            } else if n % 1_000 == 0 {
+                format!("jsonbench-{}k", n / 1_000)
+            } else {
+                format!("jsonbench-{n}")
+            }
+        }
     }
 }
 
@@ -216,6 +235,7 @@ fn suite_dir_name(suite: Suite) -> &'static str {
         Suite::Clickbench => "clickbench",
         Suite::Searchbench => "searchbench",
         Suite::Blockchain => "blockchain",
+        Suite::Jsonbench => "jsonbench",
     }
 }
 
@@ -487,6 +507,31 @@ fn prepare_raw_source(root: &Path, opts: &PrepareOpts, raw_dir: &Path) -> Result
             }
             Ok((hits, binary_as_string))
         }
+        Suite::Jsonbench => {
+            let bluesky = raw_dir.join("bluesky.parquet");
+            if !bluesky.exists() || opts.force {
+                let bin = ensure_fetch_bin(root)?;
+                let mut args = vec![
+                    "fetch-jsonbench".into(),
+                    "--rows".into(),
+                    opts.rows.to_string(),
+                    "--out".into(),
+                    bluesky.to_string_lossy().into(),
+                ];
+                if opts.force {
+                    args.push("--force".into());
+                }
+                run_cmd(
+                    &bin.to_string_lossy(),
+                    &args,
+                    None,
+                    Some("fetch jsonbench"),
+                    None,
+                    15.0,
+                )?;
+            }
+            Ok((bluesky, binary_as_string))
+        }
     }
 }
 
@@ -734,6 +779,7 @@ fn main() -> Result<()> {
         Commands::Prepare {
             experiment,
             datasets,
+            rows,
             variants,
             jobs,
             force,
@@ -742,6 +788,7 @@ fn main() -> Result<()> {
             &root,
             &experiment,
             datasets.as_deref(),
+            rows,
             variants.as_deref(),
             force,
             jobs,
@@ -750,6 +797,7 @@ fn main() -> Result<()> {
         Commands::Run {
             experiment,
             datasets,
+            rows,
             variants,
             queries,
             warmup,
@@ -761,6 +809,7 @@ fn main() -> Result<()> {
             &root,
             &experiment,
             datasets.as_deref(),
+            rows,
             variants.as_deref(),
             queries.as_deref(),
             force,
@@ -772,6 +821,7 @@ fn main() -> Result<()> {
         Commands::Report {
             experiment,
             datasets,
-        } => exp::cmd_report(&root, &experiment, datasets.as_deref()),
+            rows,
+        } => exp::cmd_report(&root, &experiment, datasets.as_deref(), rows),
     }
 }

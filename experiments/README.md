@@ -1,0 +1,32 @@
+# Experiments
+
+All declarative experiments share **one canonical data pool** (`data/<dataset>/<format>/`), **one canonical result pool** (`results/<dataset>/<result_key>.json`), and the **existing Rust runners** (`runners/df-parquet`, `runners/df-vortex`, `runners/df-lance`).
+
+## Experiment Catalog
+
+| Experiment | Spec / Docs | Purpose |
+|---|---|---|
+| `core-formats` | [core-formats/experiment.json](core-formats/experiment.json) | Main 6-format cross-format benchmark: `parquet-zstd`, `parquet-frse*`, `vortex`, `vortex-frse`. |
+| `parquet-string-encodings` | [parquet-string-encodings/experiment.json](parquet-string-encodings/experiment.json) · [README](parquet-string-encodings/README.md) | Apples-to-apples Parquet string codec shootout (**FRSE** vs **FSST** vs **OnPair** on `*-hybrid`), including encode MB/s and storage vs. latency tradeoffs. |
+| `pushdown-ablation` | [pushdown-ablation/experiment.json](pushdown-ablation/experiment.json) | Isolates compressed-domain predicate pushdown (**ON** vs **OFF**) on `parquet-frse-hybrid` with zero extra disk usage. |
+
+## Usage
+
+```bash
+# See all experiments, datasets, and variants
+cargo run --release -- --help
+
+# Build runners + prepare only missing shared formats for an experiment
+cargo run --release -- prepare parquet-string-encodings
+
+# Run only missing variants (reuses already-run shared baselines; pass --force to re-run)
+cargo run --release -- run pushdown-ablation
+
+# Print summary tables and export Markdown + CSVs to results/experiments/<name>/
+cargo run --release -- report core-formats
+```
+
+Each `report <experiment>` writes:
+- `results/experiments/<name>/summary.md` — Markdown tables (size, ratio vs. baseline, encode MB/s, total ms, geomean ms, speedup)
+- `results/experiments/<name>/summary.csv` — flat summary table for plotting (`matplotlib`, `pgfplots`, etc.)
+- `results/experiments/<name>/per_query.csv` — per-query median/min latencies across all datasets and variants

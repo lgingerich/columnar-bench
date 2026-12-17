@@ -2,6 +2,7 @@
 runners/*/target
 data/
 results/
+spotbench-results/
 .DS_Store
 __pycache__/
 *.pyc

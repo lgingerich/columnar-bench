@@ -29,6 +29,9 @@ enum Commands {
     Convert {
         #[arg(long, value_enum)]
         format: Format,
+        /// Override Parquet RLE_DICTIONARY on string/binary columns
+        #[arg(long)]
+        dictionary_enabled: Option<bool>,
         #[command(flatten)]
         common: CommonConvertArgs,
     },
@@ -86,7 +89,11 @@ impl Format {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Convert { format, common } => run_convert(format, common).await,
+        Commands::Convert {
+            format,
+            dictionary_enabled,
+            common,
+        } => run_convert(format, dictionary_enabled, common).await,
         Commands::Bench {
             format,
             pushdown,
@@ -134,7 +141,11 @@ fn collect_string_column_paths(field: &Field, prefix: &mut Vec<String>, out: &mu
     prefix.pop();
 }
 
-fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
+fn build_parquet_props(
+    format: Format,
+    schema: &Schema,
+    dictionary_override: Option<bool>,
+) -> WriterProperties {
     let (default_compression, string_encoding, string_uncompressed) = match format {
         Format::Zstd => (Compression::ZSTD(ZstdLevel::default()), None, false),
         Format::Frse => (Compression::UNCOMPRESSED, Some(Encoding::FRSE), false),
@@ -169,7 +180,9 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
             collect_string_column_paths(field, &mut prefix, &mut paths);
         }
         for col in paths {
-            if encoding == Encoding::FRSE {
+            if let Some(dict) = dictionary_override {
+                builder = builder.set_column_dictionary_enabled(col.clone(), dict);
+            } else if encoding == Encoding::FRSE {
                 builder = builder.set_column_dictionary_enabled(col.clone(), false);
             }
             builder = builder.set_column_encoding(col.clone(), encoding);
@@ -181,13 +194,19 @@ fn build_parquet_props(format: Format, schema: &Schema) -> WriterProperties {
     builder.build()
 }
 
-fn convert_one_file(src: &Path, dst: &Path, format: Format, binary_as_string: bool) -> Result<()> {
+fn convert_one_file(
+    src: &Path,
+    dst: &Path,
+    format: Format,
+    dictionary_override: Option<bool>,
+    binary_as_string: bool,
+) -> Result<()> {
     let file = File::open(src).with_context(|| format!("opening {}", src.display()))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
     let target_schema = transform_schema(builder.schema(), binary_as_string);
     let reader = builder.with_batch_size(65_536).build()?;
 
-    let props = build_parquet_props(format, &target_schema);
+    let props = build_parquet_props(format, &target_schema, dictionary_override);
     let out_file = File::create(dst)?;
     let mut writer = ArrowWriter::try_new(out_file, target_schema.clone(), Some(props))?;
     for batch in reader {
@@ -198,10 +217,14 @@ fn convert_one_file(src: &Path, dst: &Path, format: Format, binary_as_string: bo
     Ok(())
 }
 
-async fn run_convert(format: Format, args: CommonConvertArgs) -> Result<()> {
+async fn run_convert(
+    format: Format,
+    dictionary_override: Option<bool>,
+    args: CommonConvertArgs,
+) -> Result<()> {
     let binary_as_string = args.binary_as_string;
     run_convert_pipeline(format.as_str(), &args, "parquet", async |src, dst| {
-        convert_one_file(src, dst, format, binary_as_string)
+        convert_one_file(src, dst, format, dictionary_override, binary_as_string)
     })
     .await
 }
@@ -250,6 +273,11 @@ async fn run_bench(
         Suite::Searchbench => {
             let target = resolve_hits_target(&args.data_dir, "hits.parquet");
             register_parquet(&ctx, "hits", &target).await?;
+        }
+        Suite::Jsonbench => {
+            let target = resolve_hits_target(&args.data_dir, "bluesky.parquet");
+            register_parquet(&ctx, "bluesky", &target).await?;
+            bench_common::register_json_functions!(&ctx);
         }
     }
 

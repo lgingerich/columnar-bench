@@ -105,6 +105,12 @@ async fn run_bench(args: CommonBenchArgs) -> Result<()> {
             let ds = Dataset::open(ds_path.to_string_lossy().as_ref()).await?;
             ctx.register_table("hits", Arc::new(ds))?;
         }
+        Suite::Jsonbench => {
+            let ds_path = args.data_dir.join("bluesky.lance");
+            let ds = Dataset::open(ds_path.to_string_lossy().as_ref()).await?;
+            ctx.register_table("bluesky", Arc::new(ds))?;
+            bench_common::register_json_functions!(&ctx);
+        }
     }
 
     run_and_report_suite("lance", "datafusion-55", &args, async |stmt| {
