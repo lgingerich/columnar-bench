@@ -1,3 +1,5 @@
+[workspace]
+
 [package]
 name = "df-parquet"
 version = "0.1.0"
@@ -14,22 +16,22 @@ parquet = { version = "60.2.0", features = ["arrow", "zstd", "snap"] }
 tokio = { version = "1", features = ["full"] }
 
 [patch.crates-io]
-arrow = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow" }
-arrow-arith = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-arith" }
-arrow-array = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-array" }
-arrow-buffer = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-buffer" }
-arrow-cast = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-cast" }
-arrow-cmp = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-cmp" }
-arrow-csv = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-csv" }
-arrow-data = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-data" }
-arrow-ipc = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-ipc" }
-arrow-json = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-json" }
-arrow-ord = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-ord" }
-arrow-row = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-row" }
-arrow-schema = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-schema" }
-arrow-select = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-select" }
-arrow-string = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/arrow-string" }
-parquet = { path = "/Users/lgingerich/.t3/worktrees/arrow-rs/frse-encoding-2c87789e21ac3da6/parquet" }
+arrow = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-arith = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-array = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-buffer = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-cast = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-cmp = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-csv = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-data = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-ipc = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-json = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-ord = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-row = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-schema = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-select = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+arrow-string = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
+parquet = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
 datafusion-datasource-parquet = { path = "../datafusion-datasource-parquet-frse" }
 
 [profile.release]

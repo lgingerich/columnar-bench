@@ -1,3 +1,5 @@
+[workspace]
+
 [package]
 name = "df-vortex"
 version = "0.1.0"
@@ -13,10 +15,10 @@ futures = "0.3"
 parquet = { version = "60.1", features = ["arrow", "zstd", "snap"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
-vortex = { path = "/Users/lgingerich/Documents/Code/vortex/vortex", features = ["tokio", "files", "object_store"] }
-vortex-arrow = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-arrow" }
-vortex-btrblocks = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-btrblocks" }
-vortex-datafusion = { path = "/Users/lgingerich/Documents/Code/vortex/vortex-datafusion" }
+vortex = { git = "https://github.com/lgingerich/vortex.git", branch = "frse-encoding", features = ["tokio", "files", "object_store"] }
+vortex-arrow = { git = "https://github.com/lgingerich/vortex.git", branch = "frse-encoding" }
+vortex-btrblocks = { git = "https://github.com/lgingerich/vortex.git", branch = "frse-encoding" }
+vortex-datafusion = { git = "https://github.com/lgingerich/vortex.git", branch = "frse-encoding" }
 
 [profile.release]
 lto = "thin"

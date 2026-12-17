@@ -16,6 +16,7 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "version_check",
@@ -135,6 +136,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 [[package]]
 name = "arrow"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-arith",
  "arrow-array",
@@ -154,6 +156,7 @@ dependencies = [
 [[package]]
 name = "arrow-arith"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -166,6 +169,7 @@ dependencies = [
 [[package]]
 name = "arrow-array"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "ahash",
  "arrow-buffer",
@@ -183,6 +187,7 @@ dependencies = [
 [[package]]
 name = "arrow-buffer"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "bytes",
  "half",
@@ -193,6 +198,7 @@ dependencies = [
 [[package]]
 name = "arrow-cast"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -213,6 +219,7 @@ dependencies = [
 [[package]]
 name = "arrow-cmp"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -222,6 +229,7 @@ dependencies = [
 [[package]]
 name = "arrow-csv"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -235,6 +243,7 @@ dependencies = [
 [[package]]
 name = "arrow-data"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-buffer",
  "arrow-schema",
@@ -246,6 +255,7 @@ dependencies = [
 [[package]]
 name = "arrow-ipc"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -260,6 +270,7 @@ dependencies = [
 [[package]]
 name = "arrow-json"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -283,6 +294,7 @@ dependencies = [
 [[package]]
 name = "arrow-ord"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -295,6 +307,7 @@ dependencies = [
 [[package]]
 name = "arrow-row"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -306,6 +319,7 @@ dependencies = [
 [[package]]
 name = "arrow-schema"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "serde_core",
  "serde_json",
@@ -314,6 +328,7 @@ dependencies = [
 [[package]]
 name = "arrow-select"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -327,6 +342,7 @@ dependencies = [
 [[package]]
 name = "arrow-string"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1565,6 +1581,7 @@ dependencies = [
 [[package]]
 name = "frse"
 version = "0.1.0"
+source = "git+https://github.com/lgingerich/frse.git?branch=main#7e44870c31bb9714077af005e849efc8aa33183a"
 dependencies = [
  "crc32c",
  "fearless_simd",
@@ -2293,6 +2310,7 @@ dependencies = [
 [[package]]
 name = "parquet"
 version = "60.2.0"
+source = "git+https://github.com/lgingerich/arrow-rs.git?branch=frse-encoding#fafcc9601f64f0f3622cc529cd2ef2a1aef7b63d"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -2565,9 +2583,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -2833,7 +2851,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
