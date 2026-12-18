@@ -1,5 +1,6 @@
 mod charts;
 mod exp;
+mod sweep;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,6 +106,9 @@ enum Commands {
         /// Re-run even if canonical result JSON already exists
         #[arg(long)]
         force: bool,
+        /// Skip generating summary tables/charts (used by parallel worker shards)
+        #[arg(long)]
+        no_report: bool,
         #[arg(long, value_enum, default_value_t = Profile::Release)]
         profile: Profile,
     },
@@ -118,6 +122,59 @@ enum Commands {
         /// Override row count for row-capped suites (e.g. jsonbench, searchbench)
         #[arg(long)]
         rows: Option<u64>,
+        /// Override results directory (defaults to ./results)
+        #[arg(long)]
+        results_dir: Option<PathBuf>,
+    },
+    /// Run a parallel S3-backed AWS sweep across sharded Spot instances
+    Sweep {
+        /// Unique sweep ID (re-running with the same ID resumes from S3 checkpoints)
+        sweep_id: String,
+        /// Comma-separated datasets to run
+        #[arg(long, default_value = "tpch,blockchain,jsonbench,clickbench,searchbench")]
+        datasets: String,
+        /// Sharding strategy across Spot workers
+        #[arg(long, value_enum, default_value_t = sweep::ShardStrategy::Auto)]
+        strategy: sweep::ShardStrategy,
+        /// Maximum concurrent Spot worker instances
+        #[arg(long, default_value_t = 4)]
+        max_parallel: usize,
+        /// Spotbench profile for benchmark workers
+        #[arg(long, default_value = "mem")]
+        profile: String,
+        /// Pin an exact EC2 instance type across all workers for apples-to-apples comparisons
+        #[arg(long)]
+        instance_type: Option<String>,
+        /// Spotbench profile for Phase 0 binary builds (only launched if binaries are missing in S3)
+        #[arg(long, default_value = "large")]
+        builder_profile: String,
+        /// AWS CLI / spotbench profile name (defaults to $AWS_PROFILE or "spotbench")
+        #[arg(long)]
+        aws_profile: Option<String>,
+        /// S3 cache bucket override
+        #[arg(long)]
+        bucket: Option<String>,
+        /// AWS region override
+        #[arg(long)]
+        region: Option<String>,
+        /// Hard instance TTL per worker in minutes
+        #[arg(long, default_value_t = 90)]
+        ttl: u32,
+        /// Automatic retries per failed/reclaimed shard
+        #[arg(long, default_value_t = 1)]
+        retries: usize,
+        /// Local output directory (defaults to ./spotbench-results/<sweep_id>)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Only build binaries and prepare/cache datasets in S3
+        #[arg(long)]
+        prepare_only: bool,
+        /// Launch shards even if all expected result JSONs already exist in S3
+        #[arg(long)]
+        force: bool,
+        /// Print shard plan, S3 binary cache status, and spotbench commands without launching instances
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -207,7 +264,7 @@ pub fn dataset_tag(suite: Suite, sf: &str, rows: Option<u64>) -> String {
     match suite {
         Suite::Tpch => format!("tpch-sf{sf}"),
         Suite::Searchbench => {
-            let n = rows.unwrap_or(100_000_000);
+            let n = rows.unwrap_or(30_000_000);
             if n % 1_000_000 == 0 {
                 format!("searchbench-{}m", n / 1_000_000)
             } else {
@@ -804,6 +861,7 @@ fn main() -> Result<()> {
             iterations,
             partitions,
             force,
+            no_report,
             profile,
         } => exp::cmd_run(
             &root,
@@ -813,6 +871,7 @@ fn main() -> Result<()> {
             variants.as_deref(),
             queries.as_deref(),
             force,
+            no_report,
             warmup,
             iterations,
             partitions,
@@ -822,6 +881,56 @@ fn main() -> Result<()> {
             experiment,
             datasets,
             rows,
-        } => exp::cmd_report(&root, &experiment, datasets.as_deref(), rows),
+            results_dir,
+        } => exp::cmd_report(
+            &root,
+            &experiment,
+            datasets.as_deref(),
+            rows,
+            results_dir.as_deref(),
+        ),
+        Commands::Sweep {
+            sweep_id,
+            datasets,
+            strategy,
+            max_parallel,
+            profile,
+            instance_type,
+            builder_profile,
+            aws_profile,
+            bucket,
+            region,
+            ttl,
+            retries,
+            out,
+            prepare_only,
+            force,
+            dry_run,
+        } => {
+            let aws_profile = aws_profile
+                .or_else(|| std::env::var("AWS_PROFILE").ok().filter(|s| !s.trim().is_empty()))
+                .unwrap_or_else(|| "spotbench".to_string());
+            sweep::cmd_sweep(
+                &root,
+                sweep::SweepOpts {
+                    sweep_id,
+                    datasets,
+                    strategy,
+                    max_parallel,
+                    profile,
+                    instance_type,
+                    builder_profile,
+                    aws_profile,
+                    bucket,
+                    region,
+                    ttl,
+                    retries,
+                    out_dir: out,
+                    prepare_only,
+                    force,
+                    dry_run,
+                },
+            )
+        }
     }
 }

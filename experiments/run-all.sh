@@ -38,7 +38,7 @@ dataset_tag() {
   case "$1" in
     tpch|tpch-sf10) echo "tpch-sf10" ;;
     blockchain) echo "blockchain" ;;
-    searchbench|searchbench-100m) echo "searchbench-100m" ;;
+    searchbench|searchbench-30m) echo "searchbench-30m" ;;
     clickbench) echo "clickbench" ;;
     jsonbench|jsonbench-10m) echo "jsonbench-10m" ;;
     *) echo "$1" ;;
@@ -89,10 +89,12 @@ if [ -n "$BUCKET" ] && command -v s5cmd >/dev/null 2>&1; then
   export SPOTBENCH_PREBUILT_BINS=1
   echo "[s3] bucket=s3://${BUCKET} run=${RUN_S3}"
 
-  # Save experiment specs & Cargo.lock provenance into the run prefix
-  s5cmd sync "experiments/*" "${RUN_S3}/experiments/"
-  s5cmd cp runners/df-parquet/Cargo.lock "${RUN_S3}/locks/df-parquet.Cargo.lock"
-  s5cmd cp runners/df-vortex/Cargo.lock "${RUN_S3}/locks/df-vortex.Cargo.lock"
+  # Save experiment specs & Cargo.lock provenance into the run prefix (skip in worker mode)
+  if [ "${WORKER_MODE:-0}" != "1" ]; then
+    s5cmd sync "experiments/*" "${RUN_S3}/experiments/"
+    s5cmd cp runners/df-parquet/Cargo.lock "${RUN_S3}/locks/df-parquet.Cargo.lock"
+    s5cmd cp runners/df-vortex/Cargo.lock "${RUN_S3}/locks/df-vortex.Cargo.lock"
+  fi
 
   # Pull any prebuilt release binaries matching current source + lockfile hashes
   for name in columnar-bench df-parquet df-vortex df-fetch; do
@@ -104,32 +106,42 @@ if [ -n "$BUCKET" ] && command -v s5cmd >/dev/null 2>&1; then
     fi
   done
 
-  # Resume any already-checkpointed results for this sweep
-  s5cmd sync "${RUN_S3}/results/*" results/ || true
-
-  # Pull raw datasets and any up-to-date prepared format datasets from S3
-  for ds in "${DS_LIST[@]}"; do
-    tag="$(dataset_tag "$ds")"
-    if [ ! -d "data/${tag}/raw" ] || [ -z "$(ls -A "data/${tag}/raw" 2>/dev/null || true)" ]; then
-      mkdir -p "data/${tag}/raw"
-      if s5cmd ls "s3://${BUCKET}/datasets/${tag}/raw/*" >/dev/null 2>&1; then
-        s5cmd sync "s3://${BUCKET}/datasets/${tag}/raw/*" "data/${tag}/raw/"
-      fi
+  if [ "${BUILD_ONLY:-0}" != "1" ]; then
+    # Resume any already-checkpointed results for this sweep
+    if [ "${WORKER_MODE:-0}" = "1" ]; then
+      for ds in "${DS_LIST[@]}"; do
+        tag="$(dataset_tag "$ds")"
+        mkdir -p "results/${tag}"
+        s5cmd sync "${RUN_S3}/results/${tag}/*" "results/${tag}/" || true
+      done
+    else
+      s5cmd sync "${RUN_S3}/results/*" results/ || true
     fi
 
-    for fmt in "${ALL_FORMATS[@]}"; do
-      want_sig="$(format_signature "$fmt")"
-      remote_meta="s3://${BUCKET}/datasets/${tag}/meta-${fmt}.txt"
-      remote_conv="s3://${BUCKET}/datasets/${tag}/convert-${fmt}.json"
-      got_sig="$(s5cmd cat "$remote_meta" 2>/dev/null || true)"
-      if [ "$got_sig" = "$want_sig" ] && s5cmd ls "$remote_conv" >/dev/null 2>&1; then
-        echo "[s3] reusing prepared ${tag}/${fmt} (${want_sig})"
-        mkdir -p "data/${tag}/${fmt}"
-        s5cmd cp "$remote_conv" "data/${tag}/convert-${fmt}.json" || true
-        s5cmd sync "s3://${BUCKET}/datasets/${tag}/${fmt}/*" "data/${tag}/${fmt}/" || true
+    # Pull raw datasets and any up-to-date prepared format datasets from S3
+    for ds in "${DS_LIST[@]}"; do
+      tag="$(dataset_tag "$ds")"
+      if [ ! -d "data/${tag}/raw" ] || [ -z "$(ls -A "data/${tag}/raw" 2>/dev/null || true)" ]; then
+        mkdir -p "data/${tag}/raw"
+        if s5cmd ls "s3://${BUCKET}/datasets/${tag}/raw/*" >/dev/null 2>&1; then
+          s5cmd sync "s3://${BUCKET}/datasets/${tag}/raw/*" "data/${tag}/raw/"
+        fi
       fi
+
+      for fmt in "${ALL_FORMATS[@]}"; do
+        want_sig="$(format_signature "$fmt")"
+        remote_meta="s3://${BUCKET}/datasets/${tag}/meta-${fmt}.txt"
+        remote_conv="s3://${BUCKET}/datasets/${tag}/convert-${fmt}.json"
+        got_sig="$(s5cmd cat "$remote_meta" 2>/dev/null || true)"
+        if [ "$got_sig" = "$want_sig" ] && s5cmd ls "$remote_conv" >/dev/null 2>&1; then
+          echo "[s3] reusing prepared ${tag}/${fmt} (${want_sig})"
+          mkdir -p "data/${tag}/${fmt}"
+          s5cmd cp "$remote_conv" "data/${tag}/convert-${fmt}.json" || true
+          s5cmd sync "s3://${BUCKET}/datasets/${tag}/${fmt}/*" "data/${tag}/${fmt}/" || true
+        fi
+      done
     done
-  done
+  fi
 fi
 
 BIN="${TARGET_DIR}/release/columnar-bench"
@@ -155,6 +167,11 @@ for name in df-fetch df-parquet df-vortex; do
       s5cmd cp "${TARGET_DIR}/release/${name}" "s3://${BUCKET}/bins/${ARCH}/${name}-${h}"
   fi
 done
+
+if [ "${BUILD_ONLY:-0}" = "1" ]; then
+  echo "[s3] BUILD_ONLY=1 complete — all release binaries built and synced to S3."
+  exit 0
+fi
 
 # Process dataset-by-dataset so each dataset is prepared, uploaded to S3, and benchmarked
 # before moving on — minimizing any work lost if Spot reclaims mid-sweep.
@@ -197,13 +214,23 @@ for ds in "${DS_LIST[@]}"; do
     continue
   fi
 
-  "$BIN" run core-formats --datasets "$ds"
-  "$BIN" run parquet-string-encodings --datasets "$ds"
-  "$BIN" run pushdown-ablation --datasets "$ds"
+  RUN_EXTRA=()
+  if [ "${WORKER_MODE:-0}" = "1" ]; then
+    RUN_EXTRA+=(--no-report)
+  fi
+
+  "$BIN" run core-formats --datasets "$ds" "${RUN_EXTRA[@]}"
+  "$BIN" run parquet-string-encodings --datasets "$ds" "${RUN_EXTRA[@]}"
+  "$BIN" run pushdown-ablation --datasets "$ds" "${RUN_EXTRA[@]}"
 done
 
 if [ "${PREPARE_ONLY:-0}" = "1" ]; then
   echo "[s3] PREPARE_ONLY=1 complete — all binaries, raw datasets, and prepared formats synced to S3."
+  exit 0
+fi
+
+if [ "${WORKER_MODE:-0}" = "1" ]; then
+  echo "[worker] WORKER_MODE=1 complete — per-variant JSONs checkpointed to S3."
   exit 0
 fi
 

@@ -16,7 +16,7 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
 ### Running `columnar-bench` via `spotbench`
 
 1. **Durable S3 Store (`s3://spotbench-cache-usw2-844072281796/` in `us-west-2`):**
-   - `datasets/<tag>/raw/` — permanent raw source Parquet files (`tpch-sf10`, `blockchain`, `searchbench-100m`, `clickbench`, `jsonbench-10m`)
+   - `datasets/<tag>/raw/` — permanent raw source Parquet files (`tpch-sf10`, `blockchain`, `searchbench-30m`, `clickbench`, `jsonbench-10m`)
    - `datasets/<tag>/<format>/` + `convert-<format>.json` + `meta-<format>.txt` — permanent prepared format datasets, validated against `Cargo.lock` git SHAs (reused automatically when SHAs match; reconverted & uploaded when `frse`/`arrow-rs`/`vortex` change)
    - `bins/aarch64/<name>-<hash>` — prebuilt ARM64 release binaries (30-day expiry; ~2s pull vs. ~17m cold build)
    - `runs/<sweep_id>/` — permanent sweep archive (`experiments/`, `locks/`, `convert/`, live per-variant checkpointed `results/`, and final `summary.md`/CSVs/SVGs/`report.html`)
@@ -30,7 +30,17 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
    - `columnar-bench` automatically stamps `provenance.machine` (local vs `aws-ec2`, instance type, AZ, CPU model, cores, RAM, OS/arch) into every result JSON, console summary, `summary.md`, `summary.csv`, and `report.html`.
    - `spotbench` exports `SPOTBENCH_INSTANCE_TYPE`, `SPOTBENCH_AZ`, `SPOTBENCH_REGION`, and `SPOTBENCH_INSTANCE_ID` automatically on every remote run.
 
-4. **Standard remote sweep (resumable & S3-backed):**
+4. **Parallel remote sweep *(recommended, ~14 min e2e, resumable & S3-backed)*:**
+   `columnar-bench sweep` automatically handles `caffeinate -is` on macOS, checks S3 for prebuilt binaries (running a single Phase 0 builder if any are missing), fans out balanced dataset shards onto pinned `--instance-type m8gd.4xlarge` Spot workers (keeping all variants of each dataset on one physical host), verifies `terminated: true` on every receipt, and generates unified local reports + S3 sync:
+   ```bash
+   cargo run --release -- sweep <sweep-id>
+   # Preview shard plan & S3 binary cache without launching instances:
+   cargo run --release -- sweep <sweep-id> --dry-run
+   # Custom subset or 1-instance-per-dataset mode:
+   cargo run --release -- sweep <sweep-id> --datasets tpch,clickbench --strategy per-dataset
+   ```
+
+5. **Single-instance remote sweep (legacy / serial):**
    Always wrap `spotbench run` with `caffeinate -is` on macOS so idle sleep does not drop the SSH-over-SSM session:
    ```bash
    AWS_PROFILE=spotbench caffeinate -is spotbench run \
@@ -45,6 +55,6 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
    - Pass a subset of datasets (e.g. `tpch,blockchain` or `clickbench`) as the first arg for faster targeted sweeps.
    - `spotbench` automatically sets `CARGO_TARGET_DIR=/nvme/target`, `TMPDIR=/nvme/tmp`, `RUSTC_WRAPPER=sccache` (shared S3 cache), `mold`, and Graviton4 `target-cpu=neoverse-v2`.
 
-5. **Required reporting & teardown check:**
+6. **Required reporting & teardown check:**
    - `spotbench run` terminates the Spot instance immediately on completion or signal (backed by a 5-minute idle watchdog and 5-minute cloud reaper).
    - Always report back: benchmark metrics, collected artifact path, `instance_type`, `availability_zone`, `duration_seconds`, `estimated_cost_usd`, and `terminated: true` from the JSON receipt (if `terminated` is ever `false`, immediately run `AWS_PROFILE=spotbench spotbench kill <instance_id>`).

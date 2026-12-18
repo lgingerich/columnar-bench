@@ -1,7 +1,7 @@
 {
   "name": "core-formats",
   "title": "Cross-Format Benchmark (Parquet vs Parquet+FRSE & Vortex vs Vortex+FRSE)",
-  "description": "End-to-end file-format comparison across TPC-H SF=10, Blockchain, SearchBench 100M, ClickBench, and JSONBench 10M on DataFusion 56.",
+  "description": "End-to-end file-format comparison across TPC-H SF=10, Blockchain, SearchBench 30M, ClickBench, and JSONBench 10M on DataFusion 56.",
   "baseline": "parquet-zstd",
   "defaults": {
     "warmup": 1,
@@ -10,7 +10,7 @@
   "datasets": [
     { "suite": "tpch", "sf": "10" },
     { "suite": "blockchain" },
-    { "suite": "searchbench", "rows": 100000000 },
+    { "suite": "searchbench", "rows": 30000000 },
     { "suite": "clickbench" },
     { "suite": "jsonbench", "rows": 10000000 }
   ],

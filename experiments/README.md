@@ -24,6 +24,10 @@ cargo run --release -- run pushdown-ablation
 
 # Print summary tables and export Markdown + CSVs to results/experiments/<name>/
 cargo run --release -- report core-formats
+
+# Run a parallel S3-backed AWS sweep across sharded Spot instances (~14 min e2e)
+cargo run --release -- sweep aws-2026-12-18 --dry-run
+cargo run --release -- sweep aws-2026-12-18
 ```
 
 Each `report <experiment>` writes:

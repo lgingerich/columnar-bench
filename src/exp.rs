@@ -50,7 +50,7 @@ impl DatasetSpec {
     pub fn rows_val(&self) -> u64 {
         match self.suite {
             Suite::Jsonbench => self.rows.unwrap_or(10_000_000),
-            _ => self.rows.unwrap_or(100_000_000),
+            _ => self.rows.unwrap_or(30_000_000),
         }
     }
 
@@ -259,6 +259,24 @@ fn extract_machine_summary(raw_json: &str) -> Option<String> {
     })
 }
 
+fn extract_machine_instance_type(raw_json: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(raw_json).ok()?;
+    val.get("provenance")?
+        .get("machine")?
+        .get("instance_type")?
+        .as_str()
+        .map(str::to_string)
+}
+
+fn extract_convert_stats_from_result(raw_json: &str) -> Option<ConvertStats> {
+    let val: Value = serde_json::from_str(raw_json).ok()?;
+    let conv = val.get("provenance")?.get("convert")?;
+    if conv.is_null() {
+        return None;
+    }
+    serde_json::from_value(conv.clone()).ok()
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct GitInfo {
     sha: String,
@@ -266,7 +284,7 @@ struct GitInfo {
     dirty: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvertStats {
     pub input_bytes: u64,
     pub output_bytes: u64,
@@ -662,6 +680,7 @@ pub fn cmd_run(
     variant_filter: Option<&str>,
     queries: Option<&str>,
     force: bool,
+    no_report: bool,
     warmup_override: Option<usize>,
     iterations_override: Option<usize>,
     partitions: Option<usize>,
@@ -732,6 +751,9 @@ pub fn cmd_run(
         }
     }
 
+    if no_report {
+        return Ok(());
+    }
     if is_partial {
         let partial_root = root
             .join("results")
@@ -740,7 +762,7 @@ pub fn cmd_run(
             .join("partial");
         print_and_export_report(root, &spec, &datasets, &partial_root, false)
     } else {
-        cmd_report(root, name, dataset_filter, rows_override)
+        cmd_report(root, name, dataset_filter, rows_override, None)
     }
 }
 
@@ -777,10 +799,13 @@ pub fn cmd_report(
     name: &str,
     dataset_filter: Option<&str>,
     rows_override: Option<u64>,
+    results_dir_override: Option<&Path>,
 ) -> Result<()> {
     let spec = load_experiment(root, name)?;
     let datasets = filter_datasets(&spec, dataset_filter, rows_override)?;
-    let results_root = root.join("results");
+    let results_root = results_dir_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("results"));
     print_and_export_report(root, &spec, &datasets, &results_root, true)
 }
 
@@ -796,7 +821,7 @@ fn print_and_export_report(
         .baseline
         .clone()
         .unwrap_or_else(|| spec.variants[0].id.clone());
-    let out_dir = root.join("results").join("experiments").join(name);
+    let out_dir = results_root.join("experiments").join(name);
     if write_exports {
         fs::create_dir_all(&out_dir)?;
     }
@@ -828,21 +853,28 @@ fn print_and_export_report(
 
         let mut loaded: BTreeMap<String, BenchReport> = BTreeMap::new();
         let mut machines: BTreeMap<String, String> = BTreeMap::new();
+        let mut instance_types: BTreeSet<String> = BTreeSet::new();
         let mut conv: BTreeMap<String, Option<ConvertStats>> = BTreeMap::new();
         for v in &spec.variants {
             let p = res_dir.join(format!("{}.json", v.result_key()));
+            let mut embedded_conv = None;
             if p.exists() {
                 let text = fs::read_to_string(&p)?;
                 if let Some(msum) = extract_machine_summary(&text) {
                     machines.insert(v.id.clone(), msum);
                 }
+                if let Some(itype) = extract_machine_instance_type(&text) {
+                    instance_types.insert(itype);
+                }
+                embedded_conv = extract_convert_stats_from_result(&text);
                 let rep: BenchReport = serde_json::from_str(&text)
                     .with_context(|| format!("parsing {}", p.display()))?;
                 loaded.insert(v.id.clone(), rep);
             }
             conv.insert(
                 v.id.clone(),
-                load_convert_stats(&data_dir.join(format!("convert-{}.json", v.format))),
+                load_convert_stats(&data_dir.join(format!("convert-{}.json", v.format)))
+                    .or(embedded_conv),
             );
         }
 
@@ -900,6 +932,13 @@ fn print_and_export_report(
         println!("\n=== {title} — {tag} ({} queries) ===", all_q.len());
         if let Some(ref m) = dataset_machine {
             println!("Machine: {m}");
+        }
+        if instance_types.len() > 1 {
+            let list: Vec<&str> = instance_types.iter().map(String::as_str).collect();
+            eprintln!(
+                "WARNING: {title} / {tag} mixes EC2 instance types ({}); variant timings may not be apples-to-apples!",
+                list.join(", ")
+            );
         }
         let hdr = format!(
             "{:<26} {:>10} {:>8} {:>9} {:>11} {:>9} {:>8}",
