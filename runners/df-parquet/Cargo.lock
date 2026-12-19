@@ -16,7 +16,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "version_check",
@@ -1581,7 +1580,7 @@ dependencies = [
 [[package]]
 name = "frse"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/frse.git?branch=main#ccff30f2d722f51304907699d492f285736e1f8d"
+source = "git+https://github.com/lgingerich/frse.git?branch=main#1dae2dfb800fddef6348a0d04ede90b035f4aad5"
 dependencies = [
  "crc32c",
  "fearless_simd",
@@ -2851,7 +2850,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
