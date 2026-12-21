@@ -259,7 +259,7 @@ fn compute_bin_hash(root: &Path, name: &str) -> Result<String> {
             "Cargo.toml Cargo.lock src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
         }
         "df-parquet" => {
-            "runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/Cargo.toml runners/datafusion-datasource-parquet-frse/src/*.rs runners/datafusion-datasource-parquet-frse/src/opener/*.rs"
+            "runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
         }
         "df-parkay" => {
             "runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"

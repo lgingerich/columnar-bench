@@ -6,7 +6,6 @@ exclude = [
     "runners/df-parquet",
     "runners/df-vortex",
     "runners/df-lance",
-    "runners/datafusion-datasource-parquet-frse",
     "experiments/parquet-encodings/runner",
 ]
 

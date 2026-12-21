@@ -10,8 +10,7 @@ anyhow = "1"
 arrow = { version = "60.2.0", features = ["chrono-tz"] }
 bench-common = { path = "../bench-common" }
 clap = { version = "4", features = ["derive"] }
-datafusion = "56.0"
-datafusion-datasource-parquet = "56.0"
+datafusion = { git = "https://github.com/lgingerich/datafusion.git", branch = "frse-encoding" }
 parquet = { version = "60.2.0", features = ["arrow", "zstd", "snap"] }
 tokio = { version = "1", features = ["full"] }
 
@@ -32,7 +31,6 @@ arrow-schema = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "f
 arrow-select = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
 arrow-string = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
 parquet = { git = "https://github.com/lgingerich/arrow-rs.git", branch = "frse-encoding" }
-datafusion-datasource-parquet = { path = "../datafusion-datasource-parquet-frse" }
 
 [profile.release]
 lto = "thin"

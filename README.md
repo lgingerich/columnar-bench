@@ -33,7 +33,7 @@ cargo run --release -- run core-formats --variants parquet-frse-hybrid --force
 
 | Format | Encoding / Compression | Runner |
 |---|---|---|
-| `parquet-zstd` | Parquet default encodings (dictionary enabled) + Zstd | `df-parquet` (DataFusion 56 + local `datafusion-datasource-parquet-frse` + patched `arrow-rs`) |
+| `parquet-zstd` | Parquet default encodings (dictionary enabled) + Zstd | `df-parquet` (DataFusion 56 + patched `lgingerich/datafusion` & `lgingerich/arrow-rs`) |
 | `parquet-frse` | Parquet `Encoding::FRSE` on string/binary + `DELTA_BINARY_PACKED` on ints/dates/times/timestamps/decimals(≤18) + `ALP` on floats/doubles (dictionary enabled) + `UNCOMPRESSED` | `df-parquet` |
 | `parquet-frse-zstd` | Parquet `Encoding::FRSE` on string/binary columns (dictionary enabled) + Zstd | `df-parquet` |
 | `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary enabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet` |

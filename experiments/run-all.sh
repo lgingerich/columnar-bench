@@ -94,7 +94,7 @@ bin_hash() {
       sha256sum Cargo.toml Cargo.lock src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
       ;;
     df-parquet)
-      sha256sum runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/Cargo.toml runners/datafusion-datasource-parquet-frse/src/*.rs runners/datafusion-datasource-parquet-frse/src/opener/*.rs | sha256sum | cut -c1-16
+      sha256sum runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
       ;;
     df-parkay)
       sha256sum runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16

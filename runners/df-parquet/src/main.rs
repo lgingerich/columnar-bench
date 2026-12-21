@@ -310,7 +310,6 @@ async fn run_bench(
     encoded_pushdown: bool,
     args: CommonBenchArgs,
 ) -> Result<()> {
-    datafusion_datasource_parquet::set_encoded_pushdown(encoded_pushdown);
     let mut config = SessionConfig::new();
     if let Some(p) = args.partitions {
         config = config.with_target_partitions(p);
@@ -319,6 +318,7 @@ async fn run_bench(
         let parquet_opts = &mut config.options_mut().execution.parquet;
         parquet_opts.pushdown_filters = pushdown;
         parquet_opts.reorder_filters = pushdown;
+        parquet_opts.encoded_pushdown = encoded_pushdown;
         parquet_opts.schema_force_view_types = true;
     }
     let ctx = SessionContext::new_with_config(config);
@@ -500,6 +500,202 @@ mod tests {
                 assert_eq!(total_rows, n, "row count mismatch for {}", fmt.as_str());
             }
         }
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[tokio::test]
+    async fn frse_limit_trailing_same_column_predicates_early_stop() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("Timestamp", DataType::Int64, false),
+            Field::new("ServiceName", DataType::Utf8, false),
+            Field::new("Body", DataType::Utf8, false),
+        ]));
+
+        // Single large row group (200k rows) mimicking SearchBench Q78/Q80:
+        // ~20% of rows match Body ILIKE '%error%' AND regexp_like(Body, ...),
+        // so LIMIT 100 should stop after the first 8192-row batch instead of
+        // scanning all 200k rows.
+        let n = 200_000usize;
+        let ts: Vec<i64> = (0..n as i64).collect();
+        let services: Vec<&str> = (0..n)
+            .map(|i| match i % 4 {
+                0 => "payment",
+                1 => "checkout",
+                2 => "cart",
+                _ => "frontend",
+            })
+            .collect();
+        let bodies: Vec<String> = (0..n)
+            .map(|i| {
+                if i % 5 == 0 {
+                    format!("2025-09-23 request_id={i} error failed to charge order in service")
+                } else {
+                    format!("2025-09-23 request_id={i} ok processed successfully in service")
+                }
+            })
+            .collect();
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(ts)),
+                Arc::new(StringArray::from(services)),
+                Arc::new(StringArray::from(bodies)),
+            ],
+        )
+        .unwrap();
+
+        let tmp = std::env::temp_dir().join(format!(
+            "df_parquet_frse_limit_early_stop_{}.parquet",
+            std::process::id()
+        ));
+        let props = build_parquet_props(Format::Frse, &schema, Some(false));
+        {
+            let f = File::create(&tmp).unwrap();
+            let mut writer = ArrowWriter::try_new(f, schema.clone(), Some(props)).unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+        }
+
+        let queries = [
+            // Q76-style: ServiceName + 4 trailing Body predicates (2 ILIKE + 2 regexp_like) + Timestamp + LIMIT 100
+            (
+                "q76",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE "ServiceName" = 'checkout'
+                     AND (("Body" ILIKE '%failed%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])failed($|[^a-zA-Z0-9])', 'i'))
+                          AND ("Body" ILIKE '%order%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])order($|[^a-zA-Z0-9])', 'i')))
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   LIMIT 100"#,
+            ),
+            // Q78-style: Timestamp range + Body ILIKE + regexp_like(Body) + LIMIT 100
+            (
+                "q78",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE ("Body" ILIKE '%error%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])error($|[^a-zA-Z0-9])', 'i'))
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   LIMIT 100"#,
+            ),
+            // Q79-style: Timestamp range + Body ILIKE + phrase regexp_like(Body) + LIMIT 100
+            (
+                "q79",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE ("Body" ILIKE '%failed%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])failed([^a-zA-Z0-9]+)to([^a-zA-Z0-9]+)charge([^a-zA-Z0-9]+)order($|[^a-zA-Z0-9])', 'i'))
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   LIMIT 100"#,
+            ),
+            // Q80-style: ServiceName = 'payment' + Body ILIKE + regexp_like(Body) + Timestamp + LIMIT 100
+            (
+                "q80",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE "ServiceName" = 'payment'
+                     AND ("Body" ILIKE '%charge%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])charge($|[^a-zA-Z0-9])', 'i'))
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   LIMIT 100"#,
+            ),
+            // Q82-style: Timestamp range + Body ILIKE prefix + regexp_like(Body) + LIMIT 100
+            (
+                "q82",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE ("Body" ILIKE '%charg%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])charg', 'i'))
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   LIMIT 100"#,
+            ),
+            // Single trailing FRSE predicate + LIMIT 100 (should still keep FRSE pushdown)
+            (
+                "single_frse_limit",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE "Body" ILIKE '%error%'
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   LIMIT 100"#,
+            ),
+            // Q70-style: ORDER BY Timestamp DESC LIMIT 100 (no decoder_limit -> keeps FRSE pushdown)
+            (
+                "q70_order_by",
+                r#"SELECT "Timestamp", "ServiceName", "Body" FROM hits
+                   WHERE ("Body" ILIKE '%error%' AND regexp_like("Body", '(^|[^a-zA-Z0-9])error($|[^a-zA-Z0-9])', 'i'))
+                     AND "Timestamp" BETWEEN 0 AND 199999
+                   ORDER BY "Timestamp" DESC
+                   LIMIT 100"#,
+            ),
+        ];
+
+        for (name, sql) in queries {
+            let mut results = Vec::new();
+            let mut eval_rows = Vec::new();
+            let mut elapsed_ms = Vec::new();
+            for encoded_pushdown in [false, true] {
+                let mut config = SessionConfig::new().with_target_partitions(1);
+                {
+                    let parquet_opts = &mut config.options_mut().execution.parquet;
+                    parquet_opts.pushdown_filters = true;
+                    parquet_opts.reorder_filters = true;
+                    parquet_opts.encoded_pushdown = encoded_pushdown;
+                    parquet_opts.schema_force_view_types = true;
+                }
+                let ctx = SessionContext::new_with_config(config);
+                register_parquet(&ctx, "hits", &tmp).await.unwrap();
+
+                let t0 = std::time::Instant::now();
+                let df = ctx.sql(sql).await.unwrap();
+                let plan = df.create_physical_plan().await.unwrap();
+                let task_ctx = ctx.task_ctx();
+                let batches = datafusion::physical_plan::collect(plan.clone(), task_ctx)
+                    .await
+                    .unwrap();
+                elapsed_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+                assert_eq!(total_rows, 100, "query {name} encoded={encoded_pushdown}");
+
+                // Sum pushdown_rows_pruned + pushdown_rows_matched from the leaf scan.
+                fn scan_pushdown_rows(
+                    p: &Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+                ) -> usize {
+                    let mut sum = 0;
+                    if let Some(m) = p.metrics() {
+                        for metric in m.iter() {
+                            if matches!(
+                                metric.value().name(),
+                                "pushdown_rows_pruned" | "pushdown_rows_matched"
+                            ) {
+                                sum += metric.value().as_usize();
+                            }
+                        }
+                    }
+                    for child in p.children() {
+                        sum += scan_pushdown_rows(child);
+                    }
+                    sum
+                }
+                eval_rows.push(scan_pushdown_rows(&plan));
+                results.push(total_rows);
+            }
+            println!(
+                "  {name:18} OFF: {:6.2}ms ({:6} eval_rows) | ON: {:6.2}ms ({:6} eval_rows)",
+                elapsed_ms[0], eval_rows[0], elapsed_ms[1], eval_rows[1]
+            );
+            assert_eq!(results[0], results[1]);
+            // For Q76/Q78/Q79/Q80/Q82, ON must early-stop on the trailing Body group
+            // just like OFF (eval_rows[1] <= eval_rows[0]).
+            if matches!(name, "q76" | "q78" | "q79" | "q80" | "q82") {
+                assert!(
+                    eval_rows[1] <= eval_rows[0],
+                    "{name}: encoded_pushdown=true should not evaluate more Arrow rows than OFF (off={}, on={})",
+                    eval_rows[0],
+                    eval_rows[1]
+                );
+            }
+            // For single_frse_limit and q70_order_by, FRSE compressed pushdown stays active
+            // so fewer rows go through Arrow evaluation than OFF.
+            if matches!(name, "single_frse_limit" | "q70_order_by") {
+                assert!(
+                    eval_rows[1] < eval_rows[0],
+                    "{name}: expected FRSE compressed pushdown to stay active (off={}, on={})",
+                    eval_rows[0],
+                    eval_rows[1]
+                );
+            }
+        }
+
         let _ = fs::remove_file(&tmp);
     }
 }
