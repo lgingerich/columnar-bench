@@ -1585,7 +1585,7 @@ dependencies = [
 [[package]]
 name = "frse"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/frse.git?branch=main#e7a986576b6a4ac2e209bd9b6babe595fc2dac24"
+source = "git+https://github.com/lgingerich/frse.git?branch=main#ad3579960f517868f9319b493edb292d16bd3aa9"
 dependencies = [
  "crc32c",
  "fearless_simd",
@@ -2283,12 +2283,14 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "parkay"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/parkay.git?branch=main#dfd8f2288e8e4dab78b825bc42a53baa8f5b7121"
+source = "git+https://github.com/lgingerich/parkay.git?branch=main#782bb7e1d0724f511a7c92dcc3036f129f9c6090"
 dependencies = [
- "brotli-decompressor",
+ "brotli",
  "crc32fast",
  "fearless_simd",
+ "foldhash 0.2.0",
  "frse",
+ "hashbrown 0.17.2",
  "libdeflater",
  "lzokay",
  "lzzzz",
@@ -2302,7 +2304,7 @@ dependencies = [
 [[package]]
 name = "parkay-arrow"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/parkay.git?branch=main#dfd8f2288e8e4dab78b825bc42a53baa8f5b7121"
+source = "git+https://github.com/lgingerich/parkay.git?branch=main#782bb7e1d0724f511a7c92dcc3036f129f9c6090"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2320,7 +2322,7 @@ dependencies = [
 [[package]]
 name = "parkay-datafusion"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/parkay.git?branch=main#dfd8f2288e8e4dab78b825bc42a53baa8f5b7121"
+source = "git+https://github.com/lgingerich/parkay.git?branch=main#782bb7e1d0724f511a7c92dcc3036f129f9c6090"
 dependencies = [
  "arrow-array",
  "arrow-schema",
