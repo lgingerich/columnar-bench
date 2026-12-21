@@ -102,6 +102,9 @@ bin_hash() {
     df-vortex)
       sha256sum runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
       ;;
+    df-lance)
+      sha256sum runners/df-lance/Cargo.toml runners/df-lance/Cargo.lock runners/df-lance/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
+      ;;
     df-fetch)
       sha256sum runners/df-fetch/Cargo.toml runners/df-fetch/Cargo.lock runners/df-fetch/src/*.rs | sha256sum | cut -c1-16
       ;;

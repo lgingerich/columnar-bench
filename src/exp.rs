@@ -411,6 +411,46 @@ fn extract_cargo_path(cargo_toml: &Path, dep_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn extract_lockfile_git_infos(lock_path: &Path, repos: &mut BTreeMap<String, GitInfo>) {
+    let Ok(text) = fs::read_to_string(lock_path) else {
+        return;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("source = \"git+") else {
+            continue;
+        };
+        let Some(url) = rest.strip_suffix('"') else {
+            continue;
+        };
+        let Some((base_and_query, full_sha)) = url.rsplit_once('#') else {
+            continue;
+        };
+        let (base_url, query) = base_and_query
+            .split_once('?')
+            .map_or((base_and_query, ""), |(b, q)| (b, q));
+        let repo_name = base_url
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".git");
+        if repo_name.is_empty() || full_sha.is_empty() {
+            continue;
+        }
+        let branch = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("branch="))
+            .unwrap_or("HEAD")
+            .to_string();
+        let sha = full_sha[..full_sha.len().min(8)].to_string();
+        repos.entry(repo_name.to_string()).or_insert(GitInfo {
+            sha,
+            branch,
+            dirty: false,
+        });
+    }
+}
+
 fn discover_repo_git_info(root: &Path) -> BTreeMap<String, GitInfo> {
     let mut repos = BTreeMap::new();
     if let Some(info) = git_info(root) {
@@ -445,6 +485,13 @@ fn discover_repo_git_info(root: &Path) -> BTreeMap<String, GitInfo> {
         {
             repos.insert("frse".to_string(), info);
         }
+    }
+    for lock in [
+        "runners/df-parquet/Cargo.lock",
+        "runners/df-parkay/Cargo.lock",
+        "runners/df-vortex/Cargo.lock",
+    ] {
+        extract_lockfile_git_infos(&root.join(lock), &mut repos);
     }
     repos
 }

@@ -620,8 +620,8 @@ mod tests {
         ];
 
         for (name, sql) in queries {
-            let mut results = Vec::new();
-            let mut eval_rows = Vec::new();
+            let mut results: Vec<Vec<(i64, String, String)>> = Vec::new();
+            let mut eval_metrics: Vec<(usize, usize)> = Vec::new();
             let mut elapsed_ms = Vec::new();
             for encoded_pushdown in [false, true] {
                 let mut config = SessionConfig::new().with_target_partitions(1);
@@ -643,55 +643,88 @@ mod tests {
                     .await
                     .unwrap();
                 elapsed_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-                let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
-                assert_eq!(total_rows, 100, "query {name} encoded={encoded_pushdown}");
 
-                // Sum pushdown_rows_pruned + pushdown_rows_matched from the leaf scan.
-                fn scan_pushdown_rows(
+                let mut rows = Vec::with_capacity(100);
+                for b in &batches {
+                    let ts_col = b
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .expect("Timestamp Int64");
+                    let svc_col = b
+                        .column(1)
+                        .as_any()
+                        .downcast_ref::<arrow::array::StringViewArray>()
+                        .expect("ServiceName Utf8View");
+                    let body_col = b
+                        .column(2)
+                        .as_any()
+                        .downcast_ref::<arrow::array::StringViewArray>()
+                        .expect("Body Utf8View");
+                    for r in 0..b.num_rows() {
+                        rows.push((
+                            ts_col.value(r),
+                            svc_col.value(r).to_string(),
+                            body_col.value(r).to_string(),
+                        ));
+                    }
+                }
+                assert_eq!(rows.len(), 100, "query {name} encoded={encoded_pushdown}");
+
+                // Collect (pushdown_rows_pruned, pushdown_rows_matched) from the leaf scan.
+                fn scan_pushdown_metrics(
                     p: &Arc<dyn datafusion::physical_plan::ExecutionPlan>,
-                ) -> usize {
-                    let mut sum = 0;
+                ) -> (usize, usize) {
+                    let (mut pruned, mut matched) = (0, 0);
                     if let Some(m) = p.metrics() {
                         for metric in m.iter() {
-                            if matches!(
-                                metric.value().name(),
-                                "pushdown_rows_pruned" | "pushdown_rows_matched"
-                            ) {
-                                sum += metric.value().as_usize();
+                            match metric.value().name() {
+                                "pushdown_rows_pruned" => pruned += metric.value().as_usize(),
+                                "pushdown_rows_matched" => matched += metric.value().as_usize(),
+                                _ => {}
                             }
                         }
                     }
                     for child in p.children() {
-                        sum += scan_pushdown_rows(child);
+                        let (cp, cm) = scan_pushdown_metrics(child);
+                        pruned += cp;
+                        matched += cm;
                     }
-                    sum
+                    (pruned, matched)
                 }
-                eval_rows.push(scan_pushdown_rows(&plan));
-                results.push(total_rows);
+                eval_metrics.push(scan_pushdown_metrics(&plan));
+                results.push(rows);
             }
+            let (off_pruned, off_matched) = eval_metrics[0];
+            let (on_pruned, on_matched) = eval_metrics[1];
+            let off_total = off_pruned + off_matched;
+            let on_total = on_pruned + on_matched;
             println!(
-                "  {name:18} OFF: {:6.2}ms ({:6} eval_rows) | ON: {:6.2}ms ({:6} eval_rows)",
-                elapsed_ms[0], eval_rows[0], elapsed_ms[1], eval_rows[1]
+                "  {name:18} OFF: {:6.2}ms ({:6} pruned, {:5} matched) | ON: {:6.2}ms ({:6} pruned, {:5} matched)",
+                elapsed_ms[0], off_pruned, off_matched, elapsed_ms[1], on_pruned, on_matched
             );
-            assert_eq!(results[0], results[1]);
-            // For Q76/Q78/Q79/Q80/Q82, ON must early-stop on the trailing Body group
-            // just like OFF (eval_rows[1] <= eval_rows[0]).
+            assert_eq!(
+                results[0], results[1],
+                "{name}: output rows differed between encoded_pushdown=false and true"
+            );
+            // For Q76/Q78/Q79/Q80/Q82, ON must fuse the trailing Body predicates into
+            // a FusedPredicate with LIMIT early-stop: `on_pruned > 0` proves Body ILIKE
+            // ran inside the fused Arrow batch (rather than scanning all 200k rows in FRSE,
+            // which bypasses Arrow pruned counters), and `on_total <= 8192` proves it
+            // stopped after 1 batch.
             if matches!(name, "q76" | "q78" | "q79" | "q80" | "q82") {
                 assert!(
-                    eval_rows[1] <= eval_rows[0],
-                    "{name}: encoded_pushdown=true should not evaluate more Arrow rows than OFF (off={}, on={})",
-                    eval_rows[0],
-                    eval_rows[1]
+                    on_pruned > 0 && on_total <= 8192,
+                    "{name}: expected trailing Body group to fuse & early-stop in 1 batch \
+                     (on_pruned={on_pruned}, on_matched={on_matched}, off_total={off_total})"
                 );
             }
             // For single_frse_limit and q70_order_by, FRSE compressed pushdown stays active
             // so fewer rows go through Arrow evaluation than OFF.
             if matches!(name, "single_frse_limit" | "q70_order_by") {
                 assert!(
-                    eval_rows[1] < eval_rows[0],
-                    "{name}: expected FRSE compressed pushdown to stay active (off={}, on={})",
-                    eval_rows[0],
-                    eval_rows[1]
+                    on_total < off_total,
+                    "{name}: expected FRSE compressed pushdown to stay active (off={off_total}, on={on_total})"
                 );
             }
         }

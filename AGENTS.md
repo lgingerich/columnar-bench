@@ -22,9 +22,9 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
    - `runs/<sweep_id>/` — permanent sweep archive (`experiments/`, `locks/`, `convert/`, live per-variant checkpointed `results/`, and final `summary.md`/CSVs/SVGs/`report.html`)
    - `sccache/` — shared Rust build cache (30-day expiry)
 
-2. **Dependencies (`df-parquet`, `df-vortex`):**
-   - `runners/df-parquet/Cargo.toml` and `runners/df-vortex/Cargo.toml` point directly at the remote GitHub `frse-encoding` branches (`lgingerich/arrow-rs` and `lgingerich/vortex`, which in turn point at `lgingerich/frse` `main`), so `columnar-bench` builds cleanly on Linux AWS runners without syncing sibling repos.
-   - If you are benchmarking **unpushed** local changes in `arrow-rs`, `vortex`, or `frse`, push your branch first (and update the corresponding `Cargo.lock`).
+2. **Dependencies (`df-parquet`, `df-parkay`, `df-vortex`):**
+   - `runners/df-parquet/Cargo.toml`, `runners/df-parkay/Cargo.toml`, and `runners/df-vortex/Cargo.toml` point directly at remote GitHub branches (`lgingerich/datafusion` `frse-encoding`, `lgingerich/arrow-rs` `frse-encoding`, `lgingerich/parkay` `main`, and `lgingerich/vortex` `frse-encoding`, which in turn point at `lgingerich/frse` `main`), so `columnar-bench` builds cleanly on Linux AWS runners without syncing sibling repos.
+   - If you are benchmarking **unpushed** local changes in `datafusion`, `arrow-rs`, `parkay`, `vortex`, or `frse`, push your branch first (and update the corresponding `Cargo.lock`).
 
 3. **Machine provenance (automatic):**
    - `columnar-bench` automatically stamps `provenance.machine` (local vs `aws-ec2`, instance type, AZ, CPU model, cores, RAM, OS/arch) into every result JSON, console summary, `summary.md`, `summary.csv`, and `report.html`.

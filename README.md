@@ -43,7 +43,7 @@ cargo run --release -- run core-formats --variants parquet-frse-hybrid --force
 | `vortex-frse` | Local Vortex (`vortex-frse` enabled in BtrBlocks + `scan_v2`) | `df-vortex` |
 | `lance` | Lance v15.0 | `df-lance` (DataFusion 55 + Arrow 59.2) |
 
-> **Why separate runner crates?** Each format family (`runners/df-parquet`, `runners/df-vortex`, `runners/df-lance`, `runners/df-fetch`) has its own `[workspace]` so it can independently pin its own DataFusion, Arrow, and format crate versions (or local patches) without cross-format dependency conflicts. Shared benchmark scaffolding lives in `runners/bench-common`.
+> **Why separate runner crates?** Each format family (`runners/df-parquet`, `runners/df-parkay`, `runners/df-vortex`, `runners/df-lance`, `runners/df-fetch`) has its own `[workspace]` so it can independently pin its own DataFusion, Arrow, and format crate versions (or local patches) without cross-format dependency conflicts. Shared benchmark scaffolding lives in `runners/bench-common`.
 
 ## Notes
 

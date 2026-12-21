@@ -1,6 +1,6 @@
 # Parquet String Encoding Shootout (FRSE vs FSST vs OnPair)
 
-Evaluates **FRSE** against alternative Parquet string encodings (**FSST** and **OnPair**) on the same DataFusion 56 + `arrow-rs` (`feat/parquet-string-encodings`) stack, defined in [experiment.json](experiment.json).
+Evaluates **FRSE** against alternative Parquet string encodings (**FSST** and **OnPair**) on the same DataFusion 56 + `arrow-rs` (`frse-encoding`) stack, defined in [experiment.json](experiment.json).
 
 ## Formats
 

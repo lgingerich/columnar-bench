@@ -4,9 +4,9 @@ exclude = [
     "runners/bench-common",
     "runners/df-fetch",
     "runners/df-parquet",
+    "runners/df-parkay",
     "runners/df-vortex",
     "runners/df-lance",
-    "experiments/parquet-encodings/runner",
 ]
 
 [package]

@@ -267,6 +267,9 @@ fn compute_bin_hash(root: &Path, name: &str) -> Result<String> {
         "df-vortex" => {
             "runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
         }
+        "df-lance" => {
+            "runners/df-lance/Cargo.toml runners/df-lance/Cargo.lock runners/df-lance/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
+        }
         "df-fetch" => {
             "runners/df-fetch/Cargo.toml runners/df-fetch/Cargo.lock runners/df-fetch/src/*.rs"
         }
