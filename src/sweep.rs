@@ -17,6 +17,7 @@ const DEFAULT_EXPERIMENTS: &[&str] = &[
     "core-formats",
     "parquet-string-encodings",
     "pushdown-ablation",
+    "parquet-readers",
 ];
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
@@ -258,13 +259,13 @@ fn compute_bin_hash(root: &Path, name: &str) -> Result<String> {
             "Cargo.toml Cargo.lock src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
         }
         "df-parquet" => {
-            "runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/src/*.rs"
+            "runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/Cargo.toml runners/datafusion-datasource-parquet-frse/src/*.rs runners/datafusion-datasource-parquet-frse/src/opener/*.rs"
         }
         "df-parkay" => {
-            "runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/src/*.rs"
+            "runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
         }
         "df-vortex" => {
-            "runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/src/*.rs"
+            "runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs"
         }
         "df-fetch" => {
             "runners/df-fetch/Cargo.toml runners/df-fetch/Cargo.lock runners/df-fetch/src/*.rs"

@@ -133,7 +133,7 @@ enum Commands {
         /// Comma-separated datasets to run
         #[arg(long, default_value = "tpch,blockchain,jsonbench,clickbench,searchbench")]
         datasets: String,
-        /// Comma-separated experiments to run (defaults to core-formats,parquet-string-encodings,pushdown-ablation)
+        /// Comma-separated experiments to run (defaults to core-formats,parquet-string-encodings,pushdown-ablation,parquet-readers)
         #[arg(long)]
         experiments: Option<String>,
         /// Sharding strategy across Spot workers

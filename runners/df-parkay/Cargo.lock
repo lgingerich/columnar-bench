@@ -693,6 +693,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1574,6 +1583,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "frse"
+version = "0.1.0"
+source = "git+https://github.com/lgingerich/frse.git?branch=main#e7a986576b6a4ac2e209bd9b6babe595fc2dac24"
+dependencies = [
+ "crc32c",
+ "fearless_simd",
+]
+
+[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2265,11 +2283,12 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "parkay"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/parkay.git?branch=main#5ca4a33a79ff3866ad16a2bb30636de6d44d6bc2"
+source = "git+https://github.com/lgingerich/parkay.git?branch=main#dfd8f2288e8e4dab78b825bc42a53baa8f5b7121"
 dependencies = [
  "brotli-decompressor",
  "crc32fast",
  "fearless_simd",
+ "frse",
  "libdeflater",
  "lzokay",
  "lzzzz",
@@ -2283,7 +2302,7 @@ dependencies = [
 [[package]]
 name = "parkay-arrow"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/parkay.git?branch=main#5ca4a33a79ff3866ad16a2bb30636de6d44d6bc2"
+source = "git+https://github.com/lgingerich/parkay.git?branch=main#dfd8f2288e8e4dab78b825bc42a53baa8f5b7121"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2301,7 +2320,7 @@ dependencies = [
 [[package]]
 name = "parkay-datafusion"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/parkay.git?branch=main#5ca4a33a79ff3866ad16a2bb30636de6d44d6bc2"
+source = "git+https://github.com/lgingerich/parkay.git?branch=main#dfd8f2288e8e4dab78b825bc42a53baa8f5b7121"
 dependencies = [
  "arrow-array",
  "arrow-schema",

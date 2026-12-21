@@ -19,7 +19,7 @@ set -euxo pipefail
 
 DATASETS_CSV="${1:-tpch,blockchain,searchbench,clickbench,jsonbench}"
 SWEEP_ID="${2:-${SPOTBENCH_SWEEP_ID:-aws-2026-12-16}}"
-EXPERIMENTS_CSV="${EXPERIMENTS_CSV:-core-formats,parquet-string-encodings,pushdown-ablation}"
+EXPERIMENTS_CSV="${EXPERIMENTS_CSV:-core-formats,parquet-string-encodings,pushdown-ablation,parquet-readers}"
 BUCKET="${SPOTBENCH_S3_BUCKET:-${SCCACHE_BUCKET:-}}"
 ARCH="$(uname -m)"
 TARGET_DIR="${CARGO_TARGET_DIR:-./target}"
@@ -94,13 +94,13 @@ bin_hash() {
       sha256sum Cargo.toml Cargo.lock src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
       ;;
     df-parquet)
-      sha256sum runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/src/*.rs | sha256sum | cut -c1-16
+      sha256sum runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/Cargo.toml runners/datafusion-datasource-parquet-frse/src/*.rs runners/datafusion-datasource-parquet-frse/src/opener/*.rs | sha256sum | cut -c1-16
       ;;
     df-parkay)
-      sha256sum runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/src/*.rs | sha256sum | cut -c1-16
+      sha256sum runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
       ;;
     df-vortex)
-      sha256sum runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/src/*.rs | sha256sum | cut -c1-16
+      sha256sum runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/Cargo.toml runners/bench-common/src/*.rs | sha256sum | cut -c1-16
       ;;
     df-fetch)
       sha256sum runners/df-fetch/Cargo.toml runners/df-fetch/Cargo.lock runners/df-fetch/src/*.rs | sha256sum | cut -c1-16
@@ -110,16 +110,17 @@ bin_hash() {
 
 format_signature() {
   local fmt="$1"
-  local frse_sha arrow_sha vortex_sha
+  local frse_sha arrow_sha vortex_sha vortex_frse_sha
   frse_sha="$(grep -A2 '^name = "frse"' runners/df-parquet/Cargo.lock | grep 'source =' | head -n1 | sed 's/.*#//' | tr -d '"')"
   arrow_sha="$(grep -A2 '^name = "parquet"' runners/df-parquet/Cargo.lock | grep 'source =' | head -n1 | sed 's/.*#//' | tr -d '"')"
   vortex_sha="$(grep -A2 '^name = "vortex"' runners/df-vortex/Cargo.lock | grep 'source =' | head -n1 | sed 's/.*#//' | tr -d '"')"
+  vortex_frse_sha="$(grep -A2 '^name = "frse"' runners/df-vortex/Cargo.lock | grep 'source =' | head -n1 | sed 's/.*#//' | tr -d '"')"
   case "$fmt" in
     parquet-zstd) echo "parquet-zstd:v1" ;;
     parquet-frse*) echo "parquet-frse:v2-dict-delta-alp:arrow=${arrow_sha}:frse=${frse_sha}" ;;
     parquet-fsst*|parquet-onpair*) echo "${fmt}:v2-delta-alp:arrow=${arrow_sha}" ;;
     vortex) echo "vortex:vortex=${vortex_sha}" ;;
-    vortex-frse) echo "vortex-frse:vortex=${vortex_sha}:frse=${frse_sha}" ;;
+    vortex-frse) echo "vortex-frse:vortex=${vortex_sha}:frse=${vortex_frse_sha}" ;;
     *) echo "${fmt}:v1" ;;
   esac
 }

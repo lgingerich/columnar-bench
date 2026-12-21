@@ -11,7 +11,7 @@ arrow = { version = "60.2.0", features = ["chrono-tz"] }
 bench-common = { path = "../bench-common" }
 clap = { version = "4", features = ["derive"] }
 datafusion = "56.0"
-parkay-datafusion = { git = "https://github.com/lgingerich/parkay.git", branch = "main" }
+parkay-datafusion = { git = "https://github.com/lgingerich/parkay.git", branch = "main", features = ["frse"] }
 tokio = { version = "1", features = ["full"] }
 
 [profile.release]

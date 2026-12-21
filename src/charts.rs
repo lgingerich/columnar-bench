@@ -173,10 +173,11 @@ fn render_grouped_bars_svg(
             .fold(1.0_f64, f64::max)
             * 1.08;
 
-        let lbl_w = 136.0;
+        let max_label_chars = variants.iter().map(|(_, l)| l.chars().count()).max().unwrap_or(18);
+        let lbl_w = ((max_label_chars as f64) * 6.5 + 12.0).clamp(136.0, 236.0);
         let val_w = 78.0;
         let track_x = px + 14.0 + lbl_w;
-        let track_w = panel_w - 28.0 - lbl_w - val_w;
+        let track_w = (panel_w - 28.0 - lbl_w - val_w).max(120.0);
 
         // Reference line at 1.0x for ratio/speedup charts
         if matches!(metric, BarMetric::Speedup | BarMetric::SizeRatio) && max_val > 0.0 {
