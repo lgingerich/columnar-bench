@@ -1,0 +1,84 @@
+{
+  "defaults": {
+    "warmup": 1,
+    "iterations": 3
+  },
+  "dataset_sets": {
+    "all": [
+      { "suite": "tpch", "sf": "10" },
+      { "suite": "blockchain" },
+      { "suite": "searchbench", "rows": 30000000 },
+      { "suite": "clickbench" },
+      { "suite": "jsonbench", "rows": 10000000 }
+    ]
+  },
+  "variants": {
+    "parquet-zstd": {
+      "format": "parquet-zstd",
+      "label": "arrow-parquet (zstd)"
+    },
+    "parquet-frse": {
+      "format": "parquet-frse",
+      "label": "arrow-parquet (frse)"
+    },
+    "parquet-frse-nopush": {
+      "format": "parquet-frse",
+      "encoded_pushdown": false,
+      "label": "arrow-parquet (frse, pushdown OFF)"
+    },
+    "parquet-frse-zstd": {
+      "format": "parquet-frse-zstd",
+      "label": "arrow-parquet (frse+zstd)"
+    },
+    "parquet-frse-hybrid": {
+      "format": "parquet-frse-hybrid",
+      "label": "arrow-parquet (frse-hybrid)"
+    },
+    "parquet-frse-hybrid-nopush": {
+      "format": "parquet-frse-hybrid",
+      "encoded_pushdown": false,
+      "label": "arrow-parquet (frse-hybrid, pushdown OFF)"
+    },
+    "parquet-fsst-hybrid": {
+      "format": "parquet-fsst-hybrid",
+      "label": "arrow-parquet (fsst-hybrid)"
+    },
+    "parquet-onpair-hybrid": {
+      "format": "parquet-onpair-hybrid",
+      "label": "arrow-parquet (onpair-hybrid)"
+    },
+    "parkay-zstd": {
+      "format": "parquet-zstd",
+      "runner": "df-parkay",
+      "result_key": "parkay-zstd",
+      "label": "parkay (zstd)"
+    },
+    "parkay-frse": {
+      "format": "parquet-frse",
+      "runner": "df-parkay",
+      "result_key": "parkay-frse",
+      "label": "parkay (frse)"
+    },
+    "parkay-frse-nopush": {
+      "format": "parquet-frse",
+      "runner": "df-parkay",
+      "encoded_pushdown": false,
+      "result_key": "parkay-frse__ep-false",
+      "label": "parkay (frse, pushdown OFF)"
+    },
+    "parkay-frse-hybrid": {
+      "format": "parquet-frse-hybrid",
+      "runner": "df-parkay",
+      "result_key": "parkay-frse-hybrid",
+      "label": "parkay (frse-hybrid)"
+    },
+    "vortex": {
+      "format": "vortex",
+      "label": "vortex"
+    },
+    "vortex-frse": {
+      "format": "vortex-frse",
+      "label": "vortex (frse)"
+    }
+  }
+}

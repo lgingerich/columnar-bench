@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "df-parkay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "60.2.0", features = ["chrono-tz"] }
+bench-common = { path = "../bench-common" }
+clap = { version = "4", features = ["derive"] }
+datafusion = "56.0"
+parkay-datafusion = { git = "https://github.com/lgingerich/parkay.git", branch = "main" }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.profiling]
+inherits = "release"
+debug = true

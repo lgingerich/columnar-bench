@@ -1,6 +1,6 @@
 # Experiments
 
-All declarative experiments share **one canonical data pool** (`data/<dataset>/<format>/`), **one canonical result pool** (`results/<dataset>/<result_key>.json`), and the **existing Rust runners** (`runners/df-parquet`, `runners/df-vortex`, `runners/df-lance`).
+All declarative experiments share **one canonical catalog** ([catalog.json](catalog.json)) defining repo-wide dataset sets and variant configs, **one canonical data pool** (`data/<dataset>/<format>/`), **one canonical result pool** (`results/<dataset>/<result_key>.json`), and the **existing Rust runners** (`runners/df-parquet`, `runners/df-parkay`, `runners/df-vortex`, `runners/df-lance`). Each `experiments/<name>/experiment.json` simply selects a `dataset_set` and a list of variant IDs via `include`.
 
 ## Experiment Catalog
 
@@ -9,6 +9,7 @@ All declarative experiments share **one canonical data pool** (`data/<dataset>/<
 | `core-formats` | [core-formats/experiment.json](core-formats/experiment.json) | Main 6-format cross-format benchmark: `parquet-zstd`, `parquet-frse*`, `vortex`, `vortex-frse`. |
 | `parquet-string-encodings` | [parquet-string-encodings/experiment.json](parquet-string-encodings/experiment.json) · [README](parquet-string-encodings/README.md) | Apples-to-apples Parquet string codec shootout (**FRSE** vs **FSST** vs **OnPair** on `*-hybrid`), including encode MB/s and storage vs. latency tradeoffs. |
 | `pushdown-ablation` | [pushdown-ablation/experiment.json](pushdown-ablation/experiment.json) | Isolates compressed-domain predicate pushdown (**ON** vs **OFF**) on `parquet-frse-hybrid` with zero extra disk usage. |
+| `parquet-readers` | [parquet-readers/experiment.json](parquet-readers/experiment.json) | Isolates **arrow-rs parquet** vs **Parkay** on `parquet-zstd` & `parquet-frse`, and compares **Parkay + FRSE** against plain **Vortex** and **Vortex + FRSE** on DataFusion 56. |
 
 ## Usage
 

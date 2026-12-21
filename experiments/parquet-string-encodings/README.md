@@ -7,7 +7,7 @@ Evaluates **FRSE** against alternative Parquet string encodings (**FSST** and **
 | Format | String / Binary Columns | Other Columns | Dictionary (`RLE_DICTIONARY`) |
 |---|---|---|---|
 | `parquet-zstd` | Default + Zstd | Zstd | Enabled |
-| `parquet-frse-hybrid` | `Encoding::FRSE` + `UNCOMPRESSED` | Zstd | Disabled |
+| `parquet-frse-hybrid` | `Encoding::FRSE` + `UNCOMPRESSED` | Zstd | Enabled |
 | `parquet-fsst-hybrid` | `Encoding::FSST` + `UNCOMPRESSED` | Zstd | Enabled |
 | `parquet-onpair-hybrid` | `Encoding::ONPAIR` + `UNCOMPRESSED` | Zstd | Enabled |
 

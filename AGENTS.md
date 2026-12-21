@@ -18,7 +18,7 @@ When asked to run benchmarks on dedicated cloud hardware (or for clean, low-nois
 1. **Durable S3 Store (`s3://spotbench-cache-usw2-844072281796/` in `us-west-2`):**
    - `datasets/<tag>/raw/` — permanent raw source Parquet files (`tpch-sf10`, `blockchain`, `searchbench-30m`, `clickbench`, `jsonbench-10m`)
    - `datasets/<tag>/<format>/` + `convert-<format>.json` + `meta-<format>.txt` — permanent prepared format datasets, validated against `Cargo.lock` git SHAs (reused automatically when SHAs match; reconverted & uploaded when `frse`/`arrow-rs`/`vortex` change)
-   - `bins/aarch64/<name>-<hash>` — prebuilt ARM64 release binaries (30-day expiry; ~2s pull vs. ~17m cold build)
+   - `sccache/bins/aarch64/<name>-<hash>` — prebuilt ARM64 release binaries (30-day expiry; ~2s pull vs. ~17m cold build)
    - `runs/<sweep_id>/` — permanent sweep archive (`experiments/`, `locks/`, `convert/`, live per-variant checkpointed `results/`, and final `summary.md`/CSVs/SVGs/`report.html`)
    - `sccache/` — shared Rust build cache (30-day expiry)
 

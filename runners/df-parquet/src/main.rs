@@ -115,26 +115,58 @@ fn is_string_or_binary(dt: &DataType) -> bool {
     )
 }
 
+fn is_delta_int_type(dt: &DataType) -> bool {
+    matches!(
+        dt,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Date32
+            | DataType::Date64
+            | DataType::Time32(_)
+            | DataType::Time64(_)
+            | DataType::Timestamp(_, _)
+            | DataType::Duration(_)
+            | DataType::Decimal32(_, _)
+            | DataType::Decimal64(_, _)
+            | DataType::Decimal128(1..=18, _)
+    )
+}
+
+fn is_float_type(dt: &DataType) -> bool {
+    matches!(dt, DataType::Float32 | DataType::Float64)
+}
+
 bench_common::define_binary_as_string_transforms!();
 
-fn collect_string_column_paths(field: &Field, prefix: &mut Vec<String>, out: &mut Vec<ColumnPath>) {
+fn collect_matching_column_paths(
+    field: &Field,
+    prefix: &mut Vec<String>,
+    pred: fn(&DataType) -> bool,
+    out: &mut Vec<ColumnPath>,
+) {
     prefix.push(field.name().clone());
     match field.data_type() {
-        dt if is_string_or_binary(dt) => {
+        dt if pred(dt) => {
             out.push(ColumnPath::new(prefix.clone()));
         }
         DataType::Struct(children) => {
             for child in children {
-                collect_string_column_paths(child, prefix, out);
+                collect_matching_column_paths(child, prefix, pred, out);
             }
         }
         DataType::List(item) | DataType::LargeList(item) => {
             prefix.push("list".to_string());
-            collect_string_column_paths(item, prefix, out);
+            collect_matching_column_paths(item, prefix, pred, out);
             prefix.pop();
         }
         DataType::Map(entries, _) => {
-            collect_string_column_paths(entries, prefix, out);
+            collect_matching_column_paths(entries, prefix, pred, out);
         }
         _ => {}
     }
@@ -146,49 +178,81 @@ fn build_parquet_props(
     schema: &Schema,
     dictionary_override: Option<bool>,
 ) -> WriterProperties {
-    let (default_compression, string_encoding, string_uncompressed) = match format {
-        Format::Zstd => (Compression::ZSTD(ZstdLevel::default()), None, false),
-        Format::Frse => (Compression::UNCOMPRESSED, Some(Encoding::FRSE), false),
-        Format::FrseZstd => (
-            Compression::ZSTD(ZstdLevel::default()),
-            Some(Encoding::FRSE),
-            false,
-        ),
-        Format::FrseHybrid => (
-            Compression::ZSTD(ZstdLevel::default()),
-            Some(Encoding::FRSE),
-            true,
-        ),
-        Format::Fsst => (Compression::UNCOMPRESSED, Some(Encoding::FSST), false),
-        Format::FsstHybrid => (
-            Compression::ZSTD(ZstdLevel::default()),
-            Some(Encoding::FSST),
-            true,
-        ),
-        Format::OnPair => (Compression::UNCOMPRESSED, Some(Encoding::ONPAIR), false),
-        Format::OnPairHybrid => (
-            Compression::ZSTD(ZstdLevel::default()),
-            Some(Encoding::ONPAIR),
-            true,
-        ),
-    };
+    let (default_compression, string_encoding, string_uncompressed, use_delta_numerics) =
+        match format {
+            Format::Zstd => (Compression::ZSTD(ZstdLevel::default()), None, false, false),
+            Format::Frse => (Compression::UNCOMPRESSED, Some(Encoding::FRSE), false, true),
+            Format::FrseZstd => (
+                Compression::ZSTD(ZstdLevel::default()),
+                Some(Encoding::FRSE),
+                false,
+                false,
+            ),
+            Format::FrseHybrid => (
+                Compression::ZSTD(ZstdLevel::default()),
+                Some(Encoding::FRSE),
+                true,
+                false,
+            ),
+            Format::Fsst => (Compression::UNCOMPRESSED, Some(Encoding::FSST), false, true),
+            Format::FsstHybrid => (
+                Compression::ZSTD(ZstdLevel::default()),
+                Some(Encoding::FSST),
+                true,
+                false,
+            ),
+            Format::OnPair => (
+                Compression::UNCOMPRESSED,
+                Some(Encoding::ONPAIR),
+                false,
+                true,
+            ),
+            Format::OnPairHybrid => (
+                Compression::ZSTD(ZstdLevel::default()),
+                Some(Encoding::ONPAIR),
+                true,
+                false,
+            ),
+        };
     let mut builder = WriterProperties::builder().set_compression(default_compression);
     if let Some(encoding) = string_encoding {
         let mut paths = Vec::new();
         let mut prefix = Vec::new();
         for field in schema.fields() {
-            collect_string_column_paths(field, &mut prefix, &mut paths);
+            collect_matching_column_paths(field, &mut prefix, is_string_or_binary, &mut paths);
         }
         for col in paths {
             if let Some(dict) = dictionary_override {
                 builder = builder.set_column_dictionary_enabled(col.clone(), dict);
-            } else if encoding == Encoding::FRSE {
-                builder = builder.set_column_dictionary_enabled(col.clone(), false);
             }
             builder = builder.set_column_encoding(col.clone(), encoding);
             if string_uncompressed {
                 builder = builder.set_column_compression(col, Compression::UNCOMPRESSED);
             }
+        }
+    }
+    if use_delta_numerics {
+        let mut int_paths = Vec::new();
+        let mut prefix = Vec::new();
+        for field in schema.fields() {
+            collect_matching_column_paths(field, &mut prefix, is_delta_int_type, &mut int_paths);
+        }
+        for col in int_paths {
+            if let Some(dict) = dictionary_override {
+                builder = builder.set_column_dictionary_enabled(col.clone(), dict);
+            }
+            builder = builder.set_column_encoding(col, Encoding::DELTA_BINARY_PACKED);
+        }
+        let mut float_paths = Vec::new();
+        let mut prefix = Vec::new();
+        for field in schema.fields() {
+            collect_matching_column_paths(field, &mut prefix, is_float_type, &mut float_paths);
+        }
+        for col in float_paths {
+            if let Some(dict) = dictionary_override {
+                builder = builder.set_column_dictionary_enabled(col.clone(), dict);
+            }
+            builder = builder.set_column_encoding(col, Encoding::ALP);
         }
     }
     builder.build()
@@ -287,4 +351,155 @@ async fn run_bench(
         Ok(batches.iter().map(RecordBatch::num_rows).sum())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{
+        BinaryArray, BooleanArray, Date32Array, Date64Array, Decimal128Array,
+        DurationMicrosecondArray, FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array,
+        Int16Array, Int32Array, Int64Array, StringArray, Time32SecondArray,
+        Time64MicrosecondArray, TimestampMicrosecondArray, UInt8Array, UInt16Array, UInt32Array,
+        UInt64Array,
+    };
+    use arrow::datatypes::TimeUnit;
+    use std::sync::Arc;
+
+    #[test]
+    fn frse_writer_roundtrips_all_column_types() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("i8", DataType::Int8, true),
+            Field::new("i16", DataType::Int16, true),
+            Field::new("i32", DataType::Int32, false),
+            Field::new("i64", DataType::Int64, false),
+            Field::new("u8", DataType::UInt8, true),
+            Field::new("u16", DataType::UInt16, true),
+            Field::new("u32", DataType::UInt32, false),
+            Field::new("u64", DataType::UInt64, false),
+            Field::new("f32", DataType::Float32, true),
+            Field::new("f64", DataType::Float64, true),
+            Field::new("bool", DataType::Boolean, true),
+            Field::new("d32", DataType::Date32, true),
+            Field::new("d64", DataType::Date64, true),
+            Field::new("t32", DataType::Time32(TimeUnit::Second), true),
+            Field::new("t64", DataType::Time64(TimeUnit::Microsecond), true),
+            Field::new("ts", DataType::Timestamp(TimeUnit::Microsecond, None), true),
+            Field::new("dur", DataType::Duration(TimeUnit::Microsecond), true),
+            Field::new("dec15", DataType::Decimal128(15, 2), true),
+            Field::new("dec38", DataType::Decimal128(38, 10), true),
+            Field::new("str", DataType::Utf8, true),
+            Field::new("bin", DataType::Binary, true),
+            Field::new("fsb", DataType::FixedSizeBinary(4), true),
+        ]));
+
+        // Use enough distinct values to exceed dictionary or exercise fallback encodings
+        let n = 512usize;
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int8Array::from_iter_values((0..n).map(|i| i as i8))),
+                Arc::new(Int16Array::from_iter_values((0..n).map(|i| i as i16))),
+                Arc::new(Int32Array::from_iter_values((0..n).map(|i| i as i32))),
+                Arc::new(Int64Array::from_iter_values((0..n).map(|i| i as i64 * 100))),
+                Arc::new(UInt8Array::from_iter_values((0..n).map(|i| i as u8))),
+                Arc::new(UInt16Array::from_iter_values((0..n).map(|i| i as u16))),
+                Arc::new(UInt32Array::from_iter_values((0..n).map(|i| i as u32))),
+                Arc::new(UInt64Array::from_iter_values((0..n).map(|i| i as u64 * 100))),
+                Arc::new(Float32Array::from_iter_values((0..n).map(|i| i as f32 * 0.5))),
+                Arc::new(Float64Array::from_iter_values((0..n).map(|i| i as f64 * 0.5))),
+                Arc::new(BooleanArray::from_iter((0..n).map(|i| Some(i % 2 == 0)))),
+                Arc::new(Date32Array::from_iter_values((0..n).map(|i| 18000 + i as i32))),
+                Arc::new(Date64Array::from_iter_values((0..n).map(|i| i as i64 * 86_400_000))),
+                Arc::new(Time32SecondArray::from_iter_values((0..n).map(|i| i as i32))),
+                Arc::new(Time64MicrosecondArray::from_iter_values((0..n).map(|i| i as i64 * 1000))),
+                Arc::new(TimestampMicrosecondArray::from_iter_values((0..n).map(|i| 1_700_000_000_000_000 + i as i64))),
+                Arc::new(DurationMicrosecondArray::from_iter_values((0..n).map(|i| i as i64 * 10))),
+                Arc::new(
+                    Decimal128Array::from_iter_values((0..n).map(|i| i as i128 * 100))
+                        .with_precision_and_scale(15, 2)
+                        .unwrap(),
+                ),
+                Arc::new(
+                    Decimal128Array::from_iter_values((0..n).map(|i| i as i128 * 1000))
+                        .with_precision_and_scale(38, 10)
+                        .unwrap(),
+                ),
+                Arc::new(StringArray::from_iter_values((0..n).map(|i| format!("https://example.com/item/{i}/details")))),
+                Arc::new(BinaryArray::from_iter_values((0..n).map(|i| format!("payload-{i}").into_bytes()))),
+                Arc::new(
+                    FixedSizeBinaryArray::try_from_iter((0..n).map(|i| (i as u32).to_le_bytes()))
+                        .unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+
+        let tmp = std::env::temp_dir().join("df_parquet_roundtrip_test.parquet");
+        for fmt in [
+            Format::Zstd,
+            Format::Frse,
+            Format::FrseZstd,
+            Format::FrseHybrid,
+            Format::FsstHybrid,
+            Format::OnPairHybrid,
+        ] {
+            for dict_ov in [None, Some(false)] {
+                let props = build_parquet_props(fmt, &schema, dict_ov);
+                {
+                    let f = File::create(&tmp).unwrap();
+                    let mut writer = ArrowWriter::try_new(f, schema.clone(), Some(props))
+                        .unwrap_or_else(|e| {
+                            panic!(
+                                "writer init failed for {} (dict={dict_ov:?}): {e}",
+                                fmt.as_str()
+                            )
+                        });
+                    writer.write(&batch).unwrap_or_else(|e| {
+                        panic!("write failed for {} (dict={dict_ov:?}): {e}", fmt.as_str())
+                    });
+                    writer.close().unwrap_or_else(|e| {
+                        panic!("close failed for {} (dict={dict_ov:?}): {e}", fmt.as_str())
+                    });
+                }
+                let f = File::open(&tmp).unwrap();
+                let builder = ParquetRecordBatchReaderBuilder::try_new(f).unwrap();
+                if matches!(fmt, Format::Frse) && dict_ov == Some(false) {
+                    let rg = builder.metadata().row_group(0);
+                    for c in rg.columns() {
+                        let encs: Vec<_> = c.encodings().collect();
+                        println!(
+                            "  {:8} phys={:?} comp={:?} enc={:?}",
+                            c.column_path().string(),
+                            c.column_type(),
+                            c.compression(),
+                            encs
+                        );
+                        if matches!(c.column_type(), parquet::basic::Type::INT32 | parquet::basic::Type::INT64) {
+                            assert!(
+                                encs.contains(&Encoding::DELTA_BINARY_PACKED),
+                                "expected DELTA_BINARY_PACKED on {}, got {:?}",
+                                c.column_path().string(),
+                                encs
+                            );
+                        } else if matches!(c.column_type(), parquet::basic::Type::FLOAT | parquet::basic::Type::DOUBLE) {
+                            assert!(
+                                encs.contains(&Encoding::ALP),
+                                "expected ALP on {}, got {:?}",
+                                c.column_path().string(),
+                                encs
+                            );
+                        }
+                    }
+                }
+                let reader = builder.build().unwrap();
+                let mut total_rows = 0;
+                for b in reader {
+                    total_rows += b.unwrap().num_rows();
+                }
+                assert_eq!(total_rows, n, "row count mismatch for {}", fmt.as_str());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+    }
 }

@@ -3,23 +3,13 @@
   "title": "Cross-Format Benchmark (Parquet vs Parquet+FRSE & Vortex vs Vortex+FRSE)",
   "description": "End-to-end file-format comparison across TPC-H SF=10, Blockchain, SearchBench 30M, ClickBench, and JSONBench 10M on DataFusion 56.",
   "baseline": "parquet-zstd",
-  "defaults": {
-    "warmup": 1,
-    "iterations": 3
-  },
-  "datasets": [
-    { "suite": "tpch", "sf": "10" },
-    { "suite": "blockchain" },
-    { "suite": "searchbench", "rows": 30000000 },
-    { "suite": "clickbench" },
-    { "suite": "jsonbench", "rows": 10000000 }
-  ],
-  "variants": [
-    { "id": "parquet-zstd",        "format": "parquet-zstd",        "label": "parquet-zstd" },
-    { "id": "parquet-frse",        "format": "parquet-frse",        "label": "parquet-frse" },
-    { "id": "parquet-frse-zstd",   "format": "parquet-frse-zstd",   "label": "parquet-frse-zstd" },
-    { "id": "parquet-frse-hybrid", "format": "parquet-frse-hybrid", "label": "parquet-frse-hybrid" },
-    { "id": "vortex",              "format": "vortex",              "label": "vortex" },
-    { "id": "vortex-frse",         "format": "vortex-frse",         "label": "vortex-frse" }
+  "dataset_set": "all",
+  "include": [
+    "parquet-zstd",
+    "parquet-frse",
+    "parquet-frse-zstd",
+    "parquet-frse-hybrid",
+    "vortex",
+    "vortex-frse"
   ]
 }

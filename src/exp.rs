@@ -16,14 +16,56 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct CatalogSpec {
+    #[serde(default)]
+    pub defaults: ExperimentDefaults,
+    #[serde(default)]
+    pub dataset_sets: BTreeMap<String, Vec<DatasetSpec>>,
+    #[serde(default)]
+    pub variants: BTreeMap<String, CatalogVariantSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CatalogVariantSpec {
+    pub format: String,
+    pub runner: Option<String>,
+    pub label: Option<String>,
+    pub encoded_pushdown: Option<bool>,
+    pub result_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum VariantInclude {
+    Id(String),
+    Override { id: String, label: Option<String> },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawExperimentSpec {
+    name: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+    baseline: Option<String>,
+    #[serde(default)]
+    defaults: ExperimentDefaults,
+    dataset_set: Option<String>,
+    #[serde(default)]
+    datasets: Vec<DatasetSpec>,
+    #[serde(default)]
+    include: Vec<VariantInclude>,
+    #[serde(default)]
+    variants: Vec<VariantSpec>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExperimentSpec {
     pub name: String,
-    #[serde(default)]
     pub title: String,
-    #[serde(default)]
     pub description: String,
     pub baseline: Option<String>,
-    #[serde(default)]
     pub defaults: ExperimentDefaults,
     pub datasets: Vec<DatasetSpec>,
     pub variants: Vec<VariantSpec>,
@@ -63,6 +105,7 @@ impl DatasetSpec {
 pub struct VariantSpec {
     pub id: String,
     pub format: String,
+    pub runner: Option<String>,
     pub label: Option<String>,
     pub encoded_pushdown: Option<bool>,
     pub result_key: Option<String>,
@@ -76,6 +119,9 @@ impl VariantSpec {
     pub fn result_key(&self) -> String {
         if let Some(k) = &self.result_key {
             return k.clone();
+        }
+        if self.runner.is_some() {
+            return self.id.clone();
         }
         if self.format.starts_with("parquet-") && self.encoded_pushdown == Some(false) {
             return format!("{}__ep-false", self.format);
@@ -457,11 +503,114 @@ pub fn stamp_provenance(
     }
 }
 
+pub fn load_catalog(root: &Path) -> Result<Option<CatalogSpec>> {
+    let p = root.join("experiments").join("catalog.json");
+    if !p.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    let cat: CatalogSpec =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+    Ok(Some(cat))
+}
+
+fn parse_experiment_file(path: &Path, catalog: Option<&CatalogSpec>) -> Result<ExperimentSpec> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let raw: RawExperimentSpec =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+
+    let defaults = ExperimentDefaults {
+        warmup: raw
+            .defaults
+            .warmup
+            .or_else(|| catalog.and_then(|c| c.defaults.warmup)),
+        iterations: raw
+            .defaults
+            .iterations
+            .or_else(|| catalog.and_then(|c| c.defaults.iterations)),
+    };
+
+    let datasets = if !raw.datasets.is_empty() {
+        raw.datasets
+    } else if let Some(set_name) = &raw.dataset_set {
+        let cat = catalog.with_context(|| {
+            format!(
+                "{} references dataset_set '{set_name}' but experiments/catalog.json is missing",
+                path.display()
+            )
+        })?;
+        cat.dataset_sets
+            .get(set_name)
+            .cloned()
+            .with_context(|| {
+                format!(
+                    "{} references unknown dataset_set '{set_name}' (available: {})",
+                    path.display(),
+                    cat.dataset_sets.keys().cloned().collect::<Vec<_>>().join(", ")
+                )
+            })?
+    } else {
+        bail!(
+            "{} must specify either 'dataset_set' or 'datasets'",
+            path.display()
+        );
+    };
+
+    let mut variants = Vec::new();
+    if !raw.include.is_empty() {
+        let cat = catalog.with_context(|| {
+            format!(
+                "{} uses 'include' but experiments/catalog.json is missing",
+                path.display()
+            )
+        })?;
+        for inc in raw.include {
+            let (id, label_override) = match inc {
+                VariantInclude::Id(id) => (id, None),
+                VariantInclude::Override { id, label } => (id, label),
+            };
+            let def = cat.variants.get(&id).with_context(|| {
+                format!(
+                    "{} includes unknown variant '{id}' (available in catalog.json: {})",
+                    path.display(),
+                    cat.variants.keys().cloned().collect::<Vec<_>>().join(", ")
+                )
+            })?;
+            variants.push(VariantSpec {
+                id,
+                format: def.format.clone(),
+                runner: def.runner.clone(),
+                label: label_override.or_else(|| def.label.clone()),
+                encoded_pushdown: def.encoded_pushdown,
+                result_key: def.result_key.clone(),
+            });
+        }
+    }
+    variants.extend(raw.variants);
+    if variants.is_empty() {
+        bail!(
+            "{} must specify at least one variant via 'include' or 'variants'",
+            path.display()
+        );
+    }
+
+    Ok(ExperimentSpec {
+        name: raw.name,
+        title: raw.title,
+        description: raw.description,
+        baseline: raw.baseline,
+        defaults,
+        datasets,
+        variants,
+    })
+}
+
 pub fn list_experiments(root: &Path) -> Result<Vec<ExperimentSpec>> {
     let exp_dir = root.join("experiments");
     if !exp_dir.exists() {
         return Ok(Vec::new());
     }
+    let catalog = load_catalog(root)?;
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(&exp_dir)? {
         let p = entry?.path().join("experiment.json");
@@ -472,10 +621,7 @@ pub fn list_experiments(root: &Path) -> Result<Vec<ExperimentSpec>> {
     paths.sort();
     let mut specs = Vec::with_capacity(paths.len());
     for p in paths {
-        let text = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-        let spec: ExperimentSpec =
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
-        specs.push(spec);
+        specs.push(parse_experiment_file(&p, catalog.as_ref())?);
     }
     Ok(specs)
 }
@@ -487,7 +633,7 @@ pub fn render_experiments_help(root: &Path) -> String {
     if exps.is_empty() {
         return String::new();
     }
-    let mut out = String::from("Experiments (defined in experiments/*/experiment.json):\n");
+    let mut out = String::from("Experiments (defined in experiments/catalog.json + experiments/*/experiment.json):\n");
     for e in &exps {
         let ds_list: Vec<String> = e.datasets.iter().map(DatasetSpec::tag).collect();
         let var_list: Vec<&str> = e.variants.iter().map(|v| v.id.as_str()).collect();
@@ -519,8 +665,8 @@ pub fn load_experiment(root: &Path, name: &str) -> Result<ExperimentSpec> {
             }
         );
     }
-    let text = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))
+    let catalog = load_catalog(root)?;
+    parse_experiment_file(&p, catalog.as_ref())
 }
 
 fn filter_datasets(
@@ -642,14 +788,20 @@ pub fn cmd_prepare(
     let variants = filter_variants(&spec, variant_filter)?;
 
     let mut formats = Vec::new();
+    let mut extra_runners = Vec::new();
     for v in variants {
         if !formats.contains(&v.format) {
             formats.push(v.format.clone());
         }
+        if let Some(r) = &v.runner
+            && !extra_runners.contains(r)
+        {
+            extra_runners.push(r.clone());
+        }
     }
 
     // Build required runner binaries first (fast no-op when already up to date).
-    build_runners(root, &formats, profile)?;
+    build_runners(root, &formats, &extra_runners, profile)?;
 
     for ds in datasets {
         let tag = ds.tag();
@@ -725,8 +877,9 @@ pub fn cmd_run(
                 Some(false) => "false",
                 None => "default",
             };
+            let runner_label = v.runner.as_deref().unwrap_or("default");
             log_status(&format!(
-                "=== [{}/{}] {name}: {tag} / {} (format={}, encoded_pushdown={ep_label}) ===",
+                "=== [{}/{}] {name}: {tag} / {} (format={}, runner={runner_label}, encoded_pushdown={ep_label}) ===",
                 idx + 1,
                 variants.len(),
                 v.id,
@@ -739,6 +892,7 @@ pub fn cmd_run(
                     sf: ds.sf_str().to_string(),
                     rows: ds.rows_val(),
                     format: v.format.clone(),
+                    runner: v.runner.clone(),
                     out_json,
                     warmup,
                     iterations,

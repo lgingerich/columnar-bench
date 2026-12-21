@@ -1,0 +1,15 @@
+{
+  "name": "parquet-readers",
+  "title": "Parquet Reader Comparison (arrow-rs vs Parkay vs Vortex)",
+  "description": "Isolates arrow-rs parquet vs Parkay on identical Zstd and FRSE files, and compares Parkay + FRSE against plain Vortex and Vortex + FRSE on DataFusion 56.",
+  "baseline": "parquet-zstd",
+  "dataset_set": "all",
+  "include": [
+    "parquet-zstd",
+    "parkay-zstd",
+    "parquet-frse",
+    "parkay-frse",
+    "vortex",
+    "vortex-frse"
+  ]
+}

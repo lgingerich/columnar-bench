@@ -133,6 +133,9 @@ enum Commands {
         /// Comma-separated datasets to run
         #[arg(long, default_value = "tpch,blockchain,jsonbench,clickbench,searchbench")]
         datasets: String,
+        /// Comma-separated experiments to run (defaults to core-formats,parquet-string-encodings,pushdown-ablation)
+        #[arg(long)]
+        experiments: Option<String>,
         /// Sharding strategy across Spot workers
         #[arg(long, value_enum, default_value_t = sweep::ShardStrategy::Auto)]
         strategy: sweep::ShardStrategy,
@@ -194,6 +197,7 @@ pub struct RunOneOpts {
     pub sf: String,
     pub rows: u64,
     pub format: String,
+    pub runner: Option<String>,
     pub out_json: PathBuf,
     pub warmup: usize,
     pub iterations: usize,
@@ -296,18 +300,42 @@ fn suite_dir_name(suite: Suite) -> &'static str {
     }
 }
 
-fn runner_spec(root: &Path, fmt: &str) -> (&'static str, PathBuf) {
-    if fmt == "lance" {
-        ("df-lance", root.join("runners/df-lance"))
-    } else if VORTEX_FORMATS.contains(&fmt) {
-        ("df-vortex", root.join("runners/df-vortex"))
-    } else {
-        ("df-parquet", root.join("runners/df-parquet"))
+fn runner_spec_by_name(root: &Path, name: &str) -> Result<(&'static str, PathBuf)> {
+    match name {
+        "df-parquet" => Ok(("df-parquet", root.join("runners/df-parquet"))),
+        "df-parkay" => Ok(("df-parkay", root.join("runners/df-parkay"))),
+        "df-vortex" => Ok(("df-vortex", root.join("runners/df-vortex"))),
+        "df-lance" => Ok(("df-lance", root.join("runners/df-lance"))),
+        other => bail!(
+            "Unknown runner '{other}' (expected one of: df-parquet, df-parkay, df-vortex, df-lance)"
+        ),
     }
 }
 
-fn ensure_runner_bin(root: &Path, fmt: &str, profile: Profile) -> Result<PathBuf> {
-    let (name, dir) = runner_spec(root, fmt);
+fn runner_spec(
+    root: &Path,
+    fmt: &str,
+    runner_override: Option<&str>,
+) -> Result<(&'static str, PathBuf)> {
+    if let Some(name) = runner_override {
+        return runner_spec_by_name(root, name);
+    }
+    if fmt == "lance" {
+        Ok(("df-lance", root.join("runners/df-lance")))
+    } else if VORTEX_FORMATS.contains(&fmt) {
+        Ok(("df-vortex", root.join("runners/df-vortex")))
+    } else {
+        Ok(("df-parquet", root.join("runners/df-parquet")))
+    }
+}
+
+fn ensure_runner_bin(
+    root: &Path,
+    fmt: &str,
+    runner_override: Option<&str>,
+    profile: Profile,
+) -> Result<PathBuf> {
+    let (name, dir) = runner_spec(root, fmt, runner_override)?;
     let target_root = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("target"));
@@ -394,10 +422,21 @@ fn run_cmd(
     }
 }
 
-pub fn build_runners(root: &Path, formats: &[String], profile: Profile) -> Result<()> {
+pub fn build_runners(
+    root: &Path,
+    formats: &[String],
+    extra_runners: &[String],
+    profile: Profile,
+) -> Result<()> {
     let mut targets: Vec<(&'static str, PathBuf)> = Vec::new();
     for f in formats {
-        let spec = runner_spec(root, f);
+        let spec = runner_spec(root, f, None)?;
+        if !targets.iter().any(|(n, _)| *n == spec.0) {
+            targets.push(spec);
+        }
+    }
+    for r in extra_runners {
+        let spec = runner_spec_by_name(root, r)?;
         if !targets.iter().any(|(n, _)| *n == spec.0) {
             targets.push(spec);
         }
@@ -624,7 +663,7 @@ pub fn prepare_dataset(root: &Path, opts: &PrepareOpts) -> Result<()> {
             ));
             continue;
         }
-        let bin = ensure_runner_bin(root, fmt, opts.profile)?;
+        let bin = ensure_runner_bin(root, fmt, None, opts.profile)?;
         if out_dir.exists() {
             fs::remove_dir_all(&out_dir)?;
         }
@@ -735,7 +774,7 @@ pub fn run_one_format(root: &Path, opts: &RunOneOpts) -> Result<()> {
             report_file.file_name().unwrap().to_string_lossy(),
         );
     }
-    let bin = ensure_runner_bin(root, &opts.format, opts.profile)?;
+    let bin = ensure_runner_bin(root, &opts.format, opts.runner.as_deref(), opts.profile)?;
     if let Some(parent) = opts.out_json.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -775,11 +814,15 @@ pub fn run_one_format(root: &Path, opts: &RunOneOpts) -> Result<()> {
         args.push(p.to_string());
     }
 
+    let run_label = match opts.runner.as_deref() {
+        Some(r) => format!("bench {tag}/{} ({r})", opts.format),
+        None => format!("bench {tag}/{}", opts.format),
+    };
     run_cmd(
         &bin.to_string_lossy(),
         &args,
         None,
-        Some(&format!("bench {tag}/{}", opts.format)),
+        Some(&run_label),
         None,
         15.0,
     )?;
@@ -892,6 +935,7 @@ fn main() -> Result<()> {
         Commands::Sweep {
             sweep_id,
             datasets,
+            experiments,
             strategy,
             max_parallel,
             profile,
@@ -915,6 +959,7 @@ fn main() -> Result<()> {
                 sweep::SweepOpts {
                     sweep_id,
                     datasets,
+                    experiments,
                     strategy,
                     max_parallel,
                     profile,

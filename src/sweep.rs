@@ -18,7 +18,6 @@ const DEFAULT_EXPERIMENTS: &[&str] = &[
     "parquet-string-encodings",
     "pushdown-ablation",
 ];
-const BIN_NAMES: &[&str] = &["columnar-bench", "df-fetch", "df-parquet", "df-vortex"];
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
 pub enum ShardStrategy {
@@ -33,6 +32,7 @@ pub enum ShardStrategy {
 pub struct SweepOpts {
     pub sweep_id: String,
     pub datasets: String,
+    pub experiments: Option<String>,
     pub strategy: ShardStrategy,
     pub max_parallel: usize,
     pub profile: String,
@@ -260,6 +260,9 @@ fn compute_bin_hash(root: &Path, name: &str) -> Result<String> {
         "df-parquet" => {
             "runners/df-parquet/Cargo.toml runners/df-parquet/Cargo.lock runners/df-parquet/src/*.rs runners/bench-common/src/*.rs runners/datafusion-datasource-parquet-frse/src/*.rs"
         }
+        "df-parkay" => {
+            "runners/df-parkay/Cargo.toml runners/df-parkay/Cargo.lock runners/df-parkay/src/*.rs runners/bench-common/src/*.rs"
+        }
         "df-vortex" => {
             "runners/df-vortex/Cargo.toml runners/df-vortex/Cargo.lock runners/df-vortex/src/*.rs runners/bench-common/src/*.rs"
         }
@@ -398,9 +401,32 @@ fn s3_list_keys(bucket: &str, prefix: &str, aws_profile: &str) -> BTreeSet<Strin
     keys
 }
 
-fn expected_result_keys(root: &Path) -> Result<BTreeSet<String>> {
+fn required_binaries(root: &Path, experiments: &[String]) -> Result<Vec<&'static str>> {
+    let mut bins: Vec<&'static str> = vec!["columnar-bench", "df-fetch", "df-parquet"];
+    for exp_name in experiments {
+        let spec = exp::load_experiment(root, exp_name)?;
+        for v in &spec.variants {
+            let runner = match v.runner.as_deref() {
+                Some("df-parkay") => "df-parkay",
+                Some("df-vortex") => "df-vortex",
+                Some("df-lance") => "df-lance",
+                Some("df-parquet") => "df-parquet",
+                Some(other) => bail!("Unknown runner '{other}' in experiment '{exp_name}'"),
+                None if v.format == "vortex" || v.format == "vortex-frse" => "df-vortex",
+                None if v.format == "lance" => "df-lance",
+                None => "df-parquet",
+            };
+            if !bins.contains(&runner) {
+                bins.push(runner);
+            }
+        }
+    }
+    Ok(bins)
+}
+
+fn expected_result_keys(root: &Path, experiments: &[String]) -> Result<BTreeSet<String>> {
     let mut keys = BTreeSet::new();
-    for exp_name in DEFAULT_EXPERIMENTS {
+    for exp_name in experiments {
         let spec = exp::load_experiment(root, exp_name)?;
         for v in &spec.variants {
             keys.insert(v.result_key());
@@ -537,6 +563,20 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
         bail!("no datasets specified");
     }
 
+    let experiments: Vec<String> = match opts.experiments.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => DEFAULT_EXPERIMENTS.iter().map(|s| (*s).to_string()).collect(),
+    };
+    if experiments.is_empty() {
+        bail!("no experiments specified");
+    }
+    let experiments_csv = experiments.join(",");
+    let required_bins = required_binaries(root, &experiments)?;
+
     let bucket = resolve_bucket(opts.bucket.as_deref());
     let run_s3 = format!("s3://{bucket}/runs/{}", opts.sweep_id);
     let out_dir = opts
@@ -550,8 +590,10 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
         .or_else(|| Some("m8gd.4xlarge".to_string()));
 
     log_status(&format!(
-        "=== Parallel Sweep '{}' ({} dataset(s), {} shard(s), max_parallel={}) ===",
+        "=== Parallel Sweep '{}' ({} experiment(s): [{}], {} dataset(s), {} shard(s), max_parallel={}) ===",
         opts.sweep_id,
+        experiments.len(),
+        experiments_csv,
         datasets.len(),
         shards.len(),
         opts.max_parallel
@@ -573,15 +615,15 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
 
     // Phase 0: Check S3 binary cache for aarch64 release binaries
     let mut missing_bins = Vec::new();
-    for name in BIN_NAMES {
+    for &name in &required_bins {
         let h = compute_bin_hash(root, name)?;
-        let key = format!("bins/aarch64/{name}-{h}");
+        let key = format!("sccache/bins/aarch64/{name}-{h}");
         let exists = s3_object_exists(&bucket, &key, &opts.aws_profile);
         if exists {
             log_status(&format!("[phase-0] cached binary: {name}-{h}"));
         } else {
             log_status(&format!("[phase-0] missing binary: {name}-{h}"));
-            missing_bins.push((*name, h));
+            missing_bins.push((name, h));
         }
     }
 
@@ -594,14 +636,20 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
                 names.join(", ")
             );
         } else {
-            println!("\n[dry-run] Phase 0: all 4 binaries cached in S3 (0s build gate).");
+            println!(
+                "\n[dry-run] Phase 0: all {} binaries cached in S3 (0s build gate).",
+                required_bins.len()
+            );
         }
         println!("\n[dry-run] Phase 1 worker commands:");
         for s in &shards {
             let ds_csv = s.datasets.join(",");
             let shard_out = out_dir.join("shards").join(&s.name);
             let receipt = shard_out.join("spotbench-receipt.json");
-            let mut envs = vec![("WORKER_MODE", "1")];
+            let mut envs = vec![
+                ("WORKER_MODE", "1"),
+                ("EXPERIMENTS_CSV", experiments_csv.as_str()),
+            ];
             if opts.prepare_only {
                 envs.push(("PREPARE_ONLY", "1"));
             }
@@ -627,7 +675,7 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
         println!(
             "\n[dry-run] Phase 2 would sync {run_s3}/results -> {} and run local `report` for: {}",
             out_dir.join("results").display(),
-            DEFAULT_EXPERIMENTS.join(", ")
+            experiments.join(", ")
         );
         return Ok(());
     }
@@ -652,11 +700,20 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
         &format!("{run_s3}/locks/df-parquet.Cargo.lock"),
         &opts.aws_profile,
     )?;
-    s3_cp_to_s3(
-        &root.join("runners/df-vortex/Cargo.lock"),
-        &format!("{run_s3}/locks/df-vortex.Cargo.lock"),
-        &opts.aws_profile,
-    )?;
+    if required_bins.contains(&"df-vortex") {
+        s3_cp_to_s3(
+            &root.join("runners/df-vortex/Cargo.lock"),
+            &format!("{run_s3}/locks/df-vortex.Cargo.lock"),
+            &opts.aws_profile,
+        )?;
+    }
+    if required_bins.contains(&"df-parkay") {
+        s3_cp_to_s3(
+            &root.join("runners/df-parkay/Cargo.lock"),
+            &format!("{run_s3}/locks/df-parkay.Cargo.lock"),
+            &opts.aws_profile,
+        )?;
+    }
 
     // Phase 0 builder if any binary is missing
     let mut builder_receipt: Option<SpotbenchReceipt> = None;
@@ -668,6 +725,7 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
             names.join(", ")
         ));
         let build_out = out_dir.join("shards").join("phase0-builder");
+        fs::create_dir_all(&build_out)?;
         let receipt_path = build_out.join("spotbench-receipt.json");
         let log_path = out_dir.join("logs").join("phase0-builder.log");
         let remote_cmd = vec![
@@ -684,7 +742,11 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
             opts.ttl,
             &build_out,
             &receipt_path,
-            &[("BUILD_ONLY", "1"), ("WORKER_MODE", "1")],
+            &[
+                ("BUILD_ONLY", "1"),
+                ("WORKER_MODE", "1"),
+                ("EXPERIMENTS_CSV", experiments_csv.as_str()),
+            ],
             &remote_cmd,
         );
         let ok = run_spotbench_logged(root, &args, &opts.aws_profile, &log_path)?;
@@ -703,7 +765,7 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
     }
 
     // Phase 1: Fan out shards in parallel
-    let expected_keys = expected_result_keys(root)?;
+    let expected_keys = expected_result_keys(root, &experiments)?;
     let queue: Mutex<VecDeque<Shard>> = Mutex::new(shards.iter().cloned().collect());
     let outcomes: Mutex<Vec<WorkerOutcome>> = Mutex::new(Vec::new());
     let worker_count = opts.max_parallel.max(1).min(shards.len());
@@ -769,6 +831,7 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
                                 .join("shards")
                                 .join(format!("{}-retry{}", shard.name, attempts - 1))
                         };
+                        let _ = fs::create_dir_all(&attempt_dir);
                         let receipt_path = attempt_dir.join("spotbench-receipt.json");
                         let log_path = out_dir.join("logs").join(if attempts == 1 {
                             format!("{}.log", shard.name)
@@ -776,7 +839,10 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
                             format!("{}-retry{}.log", shard.name, attempts - 1)
                         });
 
-                        let mut envs = vec![("WORKER_MODE", "1")];
+                        let mut envs = vec![
+                            ("WORKER_MODE", "1"),
+                            ("EXPERIMENTS_CSV", experiments_csv.as_str()),
+                        ];
                         if opts.prepare_only {
                             envs.push(("PREPARE_ONLY", "1"));
                         }
@@ -883,7 +949,7 @@ pub fn cmd_sweep(root: &Path, opts: SweepOpts) -> Result<()> {
         )?;
 
         let ds_csv = datasets.join(",");
-        for exp_name in DEFAULT_EXPERIMENTS {
+        for exp_name in &experiments {
             exp::cmd_report(root, exp_name, Some(&ds_csv), None, Some(&results_dir))?;
         }
 

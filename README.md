@@ -34,9 +34,9 @@ cargo run --release -- run core-formats --variants parquet-frse-hybrid --force
 | Format | Encoding / Compression | Runner |
 |---|---|---|
 | `parquet-zstd` | Parquet default encodings (dictionary enabled) + Zstd | `df-parquet` (DataFusion 56 + local `datafusion-datasource-parquet-frse` + patched `arrow-rs`) |
-| `parquet-frse` | Parquet `Encoding::FRSE` on string/binary columns (dictionary disabled) + `UNCOMPRESSED` | `df-parquet` |
-| `parquet-frse-zstd` | Parquet `Encoding::FRSE` on string/binary columns (dictionary disabled) + Zstd | `df-parquet` |
-| `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary disabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet` |
+| `parquet-frse` | Parquet `Encoding::FRSE` on string/binary + `DELTA_BINARY_PACKED` on ints/dates/times/timestamps/decimals(≤18) + `ALP` on floats/doubles (dictionary enabled) + `UNCOMPRESSED` | `df-parquet` |
+| `parquet-frse-zstd` | Parquet `Encoding::FRSE` on string/binary columns (dictionary enabled) + Zstd | `df-parquet` |
+| `parquet-frse-hybrid` | Parquet `Encoding::FRSE` (`UNCOMPRESSED`, dictionary enabled) on string/binary columns + Zstd on numeric/other columns | `df-parquet` |
 | `parquet-fsst` / `parquet-fsst-hybrid` | Parquet `Encoding::FSST` on string/binary columns (dictionary enabled) + `UNCOMPRESSED` / Zstd on numeric cols | `df-parquet` |
 | `parquet-onpair` / `parquet-onpair-hybrid` | Parquet `Encoding::ONPAIR` on string/binary columns (dictionary enabled) + `UNCOMPRESSED` / Zstd on numeric cols | `df-parquet` |
 | `vortex` | Local Vortex (`vortex-datafusion` + `scan_v2`, `FrseScheme` excluded) | `df-vortex` (DataFusion 56 + Arrow 60.2) |
