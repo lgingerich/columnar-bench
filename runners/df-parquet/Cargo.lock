@@ -1553,7 +1553,7 @@ dependencies = [
 [[package]]
 name = "frse"
 version = "0.1.0"
-source = "git+https://github.com/lgingerich/frse.git?branch=main#ad3579960f517868f9319b493edb292d16bd3aa9"
+source = "git+https://github.com/lgingerich/frse.git?branch=main#595ea736bea416ce3378b77625622007b5731d6f"
 dependencies = [
  "crc32c",
  "fearless_simd",
